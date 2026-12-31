@@ -22,11 +22,14 @@ A replay analyzer for osu!standard that tells you **why** you missed. It is a re
   | late aim | arrived after the tap | extra tap | second tap for the previous note |
   | | | stuck key | a key was still held from before |
 
-- Opens with your last play, and keeps every other one in a library that you can search, filter and sort.
+- Opens with your last play, and keeps every other one in a library that you can search, filter and sort,
+  with the misses of the selected play and their causes at a glance.
 - Judges the same replay with the rules of osu!stable or osu!lazer, starting with those of the client
   it was played in, to see what note lock or slider rules would have changed.
+- Marks each miss where it happened: on the playfield when the aim was wrong, on the key that was pressed
+  when the tapping was. It also says by how much, such as "21% short of the edge" or "38 ms before the note".
 - Shows the keys around each note, aim relative to the direction of the movement, hit errors, slider
-  breaks, missed ticks and slider ends, and jumps between misses, breaks, 50s and 100s.
+  breaks, missed ticks and slider ends, and jumps between misses, breaks and 50s.
 
 ## Download
 
@@ -59,7 +62,8 @@ hl.bind("SUPER + R", hl.dsp.exec_cmd("rewind-rs --latest"))
 | `W` / `S`, `↑` / `↓` | Faster or slower |
 | Wheel | Move through the replay (`Alt`: zoom the key overlay) |
 | `R` | Switch between the rules of stable and lazer |
-| `F` / `H` / `M` | Hidden / panels / mute |
+| `F` / `H` / `M` | Hidden / side panel / mute |
+| `Esc` | Library, and back |
 | `L` | Recent plays |
 | `Page Up` / `Page Down` | Newer or older play |
 | `Ctrl+F` | Search in the library |
