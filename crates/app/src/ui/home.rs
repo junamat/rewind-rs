@@ -14,7 +14,7 @@ use rewind_core::analysis::Miss;
 use rewind_core::sim::Ruleset;
 use rewind_library::{ClientKind, Folder, Score};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
 const BAR_HEIGHT: f32 = 60.0;
@@ -134,11 +134,31 @@ impl Home {
         self.focus_search = true;
     }
 
-    pub fn clear_search(&mut self) {
-        if !self.filter.search.is_empty() {
-            self.filter.search.clear();
-            self.arrange();
-            self.scroll_to_top = true;
+    /// Returns whether there was something to clear.
+    pub fn clear_search(&mut self) -> bool {
+        if self.filter.search.is_empty() {
+            return false;
+        }
+        self.filter.search.clear();
+        self.arrange();
+        self.scroll_to_top = true;
+        true
+    }
+
+    /// Selects a play and scrolls to it, unless the search or the filters hide it.
+    pub fn choose(&mut self, replay: &Path) {
+        let is_it = |&play: &usize| self.scores()[play].replay == replay;
+        let place = self.groups.iter().enumerate().find_map(|(g, plays)| Some((g, plays.iter().position(is_it)?)));
+        let Some((group, n)) = place else { return };
+        let mut line = Line::Group(group);
+        if n > 0 {
+            self.expand(line, Some(true));
+            line = Line::Try { group, play: self.groups[group][n] };
+        }
+        if let Some(place) = self.lines.iter().position(|l| *l == line) {
+            self.selected = place;
+            self.scroll_to_selected = true;
+            self.scroll_to_top = false;
         }
     }
 
@@ -205,11 +225,26 @@ impl Home {
         });
     }
 
-    /// Where to click, in a window with the whole list in sight, to see the tries of a map.
+    /// Where to click, in a window of 900 points, to see the tries of a map.
     #[cfg(test)]
     pub fn place_of_tries(&self) -> Option<egui::Pos2> {
-        let n = self.lines.iter().position(|l| matches!(l, Line::Group(g) if self.groups[*g].len() > 1))?;
-        Some(pos2(300.0, BAR_HEIGHT + self.tops[n] + ROW * 0.5)).filter(|p| p.y < 860.0)
+        let is_closed =
+            |g: usize| self.groups[g].len() > 1 && !self.expanded.contains(&self.scores()[self.groups[g][0]].replay);
+        let closed = (0..self.lines.len()).filter(|&n| matches!(self.lines[n], Line::Group(g) if is_closed(g)));
+        let mut places = closed.map(|n| pos2(300.0, BAR_HEIGHT + self.tops[n] - self.scroll + ROW * 0.5));
+        places.find(|p| (100.0..860.0).contains(&p.y))
+    }
+
+    /// A play that is only in sight when its group is open.
+    #[cfg(test)]
+    pub fn some_try(&self) -> Option<PathBuf> {
+        let group = self.groups.iter().rev().find(|g| g.len() > 1)?;
+        Some(self.scores()[group[1]].replay.clone())
+    }
+
+    #[cfg(test)]
+    pub fn chosen(&self) -> Option<&Path> {
+        self.selected_play().map(|s| s.replay.as_path())
     }
 
     #[cfg(test)]

@@ -211,7 +211,11 @@ impl App {
 
     fn set_scores(&mut self, scores: Vec<Score>, ctx: &egui::Context) {
         let new = plays::added(self.home.scores(), &scores).first().map(|&s| s.clone());
+        let is_first_time = !self.home.has_scores();
         self.home.set_scores(scores);
+        if is_first_time && self.page == Page::Home {
+            self.choose_current();
+        }
         if self.wants_latest {
             self.open_latest(ctx);
         } else if let Some(score) = new {
@@ -373,7 +377,9 @@ impl App {
             self.open(path, Start::Playing, ctx);
         }
         if self.dialog.is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
-            self.page = Page::Home;
+            if self.page == Page::Analyzer {
+                self.go_home();
+            }
             self.home.search();
         }
         // A dialog or a menu that is open takes the key for itself.
@@ -381,7 +387,11 @@ impl App {
         if is_free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             match self.page {
                 Page::Analyzer => self.go_home(),
-                Page::Home => self.home.clear_search(),
+                Page::Home => {
+                    if self.home.clear_search() {
+                        self.choose_current();
+                    }
+                }
             }
         }
         // The settings leave the play in sight, and it can still be controlled.
@@ -467,6 +477,17 @@ impl App {
             viewer.clock.pause();
         }
         self.page = Page::Home;
+        self.choose_current();
+    }
+
+    /// Selects the play of the analyzer in the library, if it is there.
+    fn choose_current(&mut self) {
+        let Some(path) = &self.current else { return };
+        // While another one is being read, the viewer still has the last one.
+        let replay = self.viewer.as_ref().filter(|_| !self.waiting).map(|v| &v.session.replay);
+        if let Some(play) = plays::find(self.home.scores(), path, replay).map(|s| s.replay.clone()) {
+            self.home.choose(&play);
+        }
     }
 
     /// The analyzer, or a sign that its replay is being read.
@@ -803,6 +824,34 @@ mod tests {
         settle(&mut harness, |app| app.home.has_scores());
         std::thread::sleep(Duration::from_millis(1500));
         shot(&mut harness, "home.png");
+        let opened = harness.state().current.clone().unwrap();
+        let app = harness.state_mut();
+        let is_stored = app.home.scores().iter().any(|s| s.replay == opened);
+        println!("the replay is in the library: {is_stored}");
+        // A copy elsewhere is the same play.
+        app.current = Some("/nowhere/exported.osr".into());
+        app.go_home();
+        if is_stored {
+            assert_eq!(app.home.chosen(), Some(opened.as_path()));
+        }
+        if let Some(a_try) = app.home.some_try() {
+            app.current = Some(a_try.clone());
+            app.go_home();
+            assert_eq!(app.home.chosen(), Some(a_try.as_path()));
+            shot(&mut harness, "home-back.png");
+            assert_eq!(harness.state().home.chosen(), Some(a_try.as_path()));
+            // The search hides it, and stays when coming back.
+            press(&mut harness, pos2(300.0, 30.0));
+            harness.event(egui::Event::Text("nothing is called like this".into()));
+            harness.step();
+            harness.step();
+            harness.state_mut().go_home();
+            assert_eq!(harness.state().home.line_count(), 0);
+            harness.key_press(Key::Escape);
+            harness.step();
+            assert_eq!(harness.state().home.chosen(), Some(a_try.as_path()));
+        }
+        harness.state_mut().current = Some(opened);
         // With the cursor in the search field, and after leaving it.
         let lines = harness.state().home.line_count();
         for leaves in [false, true] {
@@ -822,7 +871,9 @@ mod tests {
                 assert!(harness.state().page == Page::Home);
             }
         }
-        if let Some(place) = harness.state().home.place_of_tries() {
+        let tries = harness.state().home.place_of_tries();
+        println!("tries of a map in the library: {}", tries.is_some());
+        if let Some(place) = tries {
             let lines = harness.state().home.line_count();
             press(&mut harness, place);
             assert!(harness.state().home.line_count() > lines, "one click shows every try");

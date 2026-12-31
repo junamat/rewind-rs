@@ -1,9 +1,11 @@
 //! Which plays the library shows, and in which order.
 
 use chrono::{DateTime, Local};
+use rewind_core::replay::Replay;
 use rewind_library::Score;
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Column {
@@ -56,6 +58,15 @@ impl Filter {
             .iter()
             .all(|w| names.iter().any(|n| n.contains(w.as_str())) || mods(w) || score.mods.has(&w.to_uppercase()))
     }
+}
+
+/// The play of a replay file, which may be a copy that was exported from the client.
+pub fn find<'a>(scores: &'a [Score], path: &Path, replay: Option<&Replay>) -> Option<&'a Score> {
+    // From .NET ticks to seconds since the Unix epoch.
+    let seconds = |ticks: i64| (ticks - 621_355_968_000_000_000) / 10_000_000;
+    let is_copy = |s: &&Score, r: &Replay| s.beatmap_md5 == r.beatmap_md5 && (s.date - seconds(r.date)).abs() <= 1;
+    let stored = scores.iter().find(|s| s.replay == path);
+    stored.or_else(|| replay.and_then(|r| scores.iter().find(|s| is_copy(s, r))))
 }
 
 pub fn local(date: i64) -> Option<DateTime<Local>> {
@@ -118,7 +129,7 @@ pub fn added<'a>(before: &[Score], now: &'a [Score]) -> Vec<&'a Score> {
 }
 
 /// The play before or after another one in time. The list has to be sorted by date.
-pub fn neighbour<'a>(scores: &'a [Score], replay: &std::path::Path, older: bool) -> Option<&'a Score> {
+pub fn neighbour<'a>(scores: &'a [Score], replay: &Path, older: bool) -> Option<&'a Score> {
     let at = scores.iter().position(|s| s.replay == replay)?;
     if older { scores.get(at + 1) } else { scores.get(at.checked_sub(1)?) }
 }
