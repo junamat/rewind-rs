@@ -70,7 +70,7 @@ pub fn show(
         }
         if recent > 0.0 {
             let place = place(recent::WIDTH, recent);
-            action = recent::list(ui, place, buttons, contents.scores, contents.active).map(Action::Open).or(action);
+            action = recent::list(ui, place, buttons, contents.scores, contents.active).or(action);
         }
         // Nothing under it gets the clicks or the wheel.
         ui.set_min_size(size);
@@ -116,7 +116,7 @@ fn draw(ui: &Ui, rect: Rect, is_closed: bool, points: &[(f32, f32)]) {
 }
 
 /// A house, because it is the main page.
-fn library_icon(ui: &Ui, rect: Rect) {
+pub fn library_icon(ui: &Ui, rect: Rect) {
     draw(ui, rect, false, &[(3.5, 11.5), (12.0, 4.0), (20.5, 11.5)]);
     let walls = [(6.0, 9.5), (6.0, 20.0), (10.5, 20.0), (10.5, 14.5), (13.5, 14.5), (13.5, 20.0), (18.0, 20.0)];
     draw(ui, rect, false, &[&walls[..], &[(18.0, 9.5)]].concat());

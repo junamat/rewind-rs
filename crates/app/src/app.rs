@@ -1050,6 +1050,15 @@ mod tests {
         wheel(&mut harness, pos2(180.0, 500.0));
         shot(&mut harness, "recent-scrolled.png");
         assert_eq!(harness.state().viewer.as_ref().unwrap().clock.now(), time, "only the list moves");
+        for _ in 0..6 {
+            wheel(&mut harness, pos2(180.0, 500.0));
+        }
+        shot(&mut harness, "recent-end.png");
+        assert!(harness.state().home.scores().len() > 33, "too few plays to see the end of the list");
+        press(&mut harness, pos2(180.0, 778.0));
+        assert!(harness.state().page == Page::Home && harness.state().panel.is_none());
+        harness.state_mut().page = Page::Analyzer;
+        harness.state_mut().panel = Some(Panel::Recent);
         // Opening one panel closes the other.
         press(&mut harness, pos2(90.0, 30.0));
         assert_eq!(harness.state().panel, Some(Panel::Settings));
