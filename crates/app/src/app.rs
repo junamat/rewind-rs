@@ -1,7 +1,9 @@
 use crate::audio::Output;
+use crate::instance::Message;
 use crate::library::{self, Library, Loaded, News};
 use crate::plays;
 use crate::settings::{Reaction, Settings};
+use crate::tray;
 use crate::ui::dialogs::{self, Choose};
 use crate::ui::home::{self, Home};
 use crate::ui::theme::*;
@@ -15,6 +17,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
+
+/// Desktops use it to recognise the window.
+pub const APP_ID: &str = "rewind-rs";
 
 const SIDEBAR: f32 = 80.0;
 const PADDING: f32 = 16.0;
@@ -59,6 +64,8 @@ struct Toast {
 
 pub struct App {
     page: Page,
+    /// Requests from other copies of the program.
+    messages: Receiver<Message>,
     settings: Settings,
     saved: Settings,
     library: Library,
@@ -70,7 +77,7 @@ pub struct App {
     current: Option<PathBuf>,
     start: Start,
     /// Show the most recent play as soon as the list is known.
-    wants_latest: Option<Start>,
+    wants_latest: bool,
     arrival: Option<Arrival>,
     was_focused: bool,
     show_recent: bool,
@@ -85,7 +92,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext, replay: Option<PathBuf>) -> App {
+    pub fn new(cc: &eframe::CreationContext, first: Message, messages: Receiver<Message>) -> App {
         install(&cc.egui_ctx);
         let mut settings = Settings::load();
         settings.add_found_folders(rewind_library::find_folders());
@@ -93,6 +100,7 @@ impl App {
         let target = cc.wgpu_render_state.as_ref().expect("the app always uses wgpu").target_format;
         let mut app = App {
             page: Page::Home,
+            messages,
             saved: settings.clone(),
             settings,
             library,
@@ -101,7 +109,7 @@ impl App {
             viewer: None,
             current: None,
             start: Start::Paused,
-            wants_latest: None,
+            wants_latest: false,
             arrival: None,
             was_focused: true,
             show_recent: false,
@@ -113,24 +121,54 @@ impl App {
             screenshot: None,
             target,
         };
-        match replay {
-            Some(path) => app.open(path, Start::Playing, &cc.egui_ctx),
-            None => app.open_latest(Start::Paused, &cc.egui_ctx),
+        match first {
+            Message::Open(path) => app.open(path, Start::Playing, &cc.egui_ctx),
+            Message::Latest => {
+                app.open_latest(&cc.egui_ctx);
+                raise(&cc.egui_ctx);
+            }
+            _ => app.open_latest(&cc.egui_ctx),
         }
         app
     }
 
+    /// Starts or closes the tray icon to match the settings.
+    pub fn follow_tray(&self) {
+        // In the tests the program is not this one.
+        if !cfg!(test) {
+            tray::follow_settings(&self.settings);
+        }
+    }
+
+    fn obey(&mut self, message: Message, ctx: &egui::Context) {
+        match message {
+            Message::Front => raise(ctx),
+            Message::Latest => {
+                self.open_latest(ctx);
+                raise(ctx);
+            }
+            Message::Open(path) => {
+                self.open(path, Start::Playing, ctx);
+                raise(ctx);
+            }
+            Message::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Message::Ping | Message::Reload => {}
+        }
+    }
+
     /// Opens the most recent play, now or when the plays have been read.
-    fn open_latest(&mut self, start: Start, ctx: &egui::Context) {
+    fn open_latest(&mut self, ctx: &egui::Context) {
         if !self.home.has_scores() {
-            self.wants_latest = Some(start);
+            self.wants_latest = true;
             self.waiting = true;
             self.page = Page::Analyzer;
             return;
         }
-        self.wants_latest = None;
-        match self.home.scores().first().map(|s| s.replay.clone()) {
-            Some(path) if self.current.as_ref() != Some(&path) => self.open(path, start, ctx),
+        self.wants_latest = false;
+        // It ended there, so that is what there is to look at.
+        let start = |s: &Score| if s.failed { Start::AtLastMiss } else { Start::Paused };
+        match self.home.scores().first().map(|s| (s.replay.clone(), start(s))) {
+            Some((path, start)) if self.current.as_ref() != Some(&path) => self.open(path, start, ctx),
             Some(_) => self.page = Page::Analyzer,
             None => {
                 self.waiting = false;
@@ -142,7 +180,7 @@ impl App {
     pub fn open(&mut self, path: PathBuf, start: Start, ctx: &egui::Context) {
         self.current = Some(path.clone());
         self.start = start;
-        self.wants_latest = None;
+        self.wants_latest = false;
         self.arrival = None;
         if let Some(viewer) = &self.viewer {
             viewer.clock.pause();
@@ -176,8 +214,8 @@ impl App {
     fn set_scores(&mut self, scores: Vec<Score>, ctx: &egui::Context) {
         let new = plays::added(self.home.scores(), &scores).first().map(|&s| s.clone());
         self.home.set_scores(scores);
-        if let Some(start) = self.wants_latest {
-            self.open_latest(start, ctx);
+        if self.wants_latest {
+            self.open_latest(ctx);
         } else if let Some(score) = new {
             let reaction = if score.failed { self.settings.after_failing } else { self.settings.after_finishing };
             self.arrive(score.replay, format!("{} [{}]", score.title, score.difficulty), reaction, ctx);
@@ -197,6 +235,10 @@ impl App {
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
+        let messages: Vec<Message> = self.messages.try_iter().collect();
+        for message in messages {
+            self.obey(message, ctx);
+        }
         let news: Vec<News> = self.library.news.try_iter().collect();
         for news in news {
             match news {
@@ -564,6 +606,7 @@ impl App {
             self.library = Library::open(&self.settings.folders, ctx.clone());
         }
         self.settings.save();
+        self.follow_tray();
         self.saved = self.settings.clone();
     }
 
@@ -578,9 +621,13 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Also runs while the window is hidden.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.receive(ctx);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.receive(&ctx);
         self.follow_focus(&ctx);
         self.shortcuts(&ctx);
         let screen = ctx.content_rect();
@@ -599,6 +646,30 @@ impl eframe::App for App {
 fn raise(ctx: &egui::Context) {
     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
+        std::thread::spawn(focus_in_hyprland);
+    }
+}
+
+/// Hyprland ignores windows that ask for the focus, unless it is told to give it.
+fn focus_in_hyprland() {
+    let dispatch = |arguments: &[&str]| {
+        let output = std::process::Command::new("hyprctl").arg("dispatch").args(arguments).output();
+        output.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default()
+    };
+    let window = format!("class:^({APP_ID})$");
+    // A new window needs a moment to appear.
+    for _ in 0..20 {
+        let mut answer = dispatch(&[&format!("hl.dsp.focus({{ window = \"{window}\" }})")]);
+        if answer != "ok" && !answer.contains("not found") {
+            // Versions before the Lua configuration.
+            answer = dispatch(&["focuswindow", &window]);
+        }
+        if answer == "ok" {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn save_screenshot(image: &egui::ColorImage) -> Result<PathBuf, String> {
@@ -648,7 +719,7 @@ mod tests {
         });
         let mut harness = Harness::builder().with_size(size.unwrap_or(vec2(1440.0, 860.0))).wgpu().build_eframe(|cc| {
             cc.egui_ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
-            App::new(cc, Some(replay))
+            App::new(cc, Message::Open(replay), channel().1)
         });
         settle(&mut harness, |app| app.viewer.as_ref().is_some_and(|v| v.picture.is_some()));
         let shot = |harness: &mut Harness<App>, name: &str| {

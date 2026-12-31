@@ -30,6 +30,8 @@ pub struct Settings {
     pub after_failing: Reaction,
     /// When a play reaches the end of the map.
     pub after_finishing: Reaction,
+    /// Keep watching for plays after closing the window.
+    pub stay_in_tray: bool,
     /// Misses, slider breaks, 50s and 100s on the timeline.
     pub shown_events: [bool; 4],
     /// Where to look for plays and beatmaps, in order of preference.
@@ -51,6 +53,7 @@ impl Default for Settings {
             open_exports: true,
             after_failing: Reaction::Show,
             after_finishing: Reaction::Load,
+            stay_in_tray: true,
             shown_events: [true, true, true, false],
             folders: Vec::new(),
             ignored_folders: Vec::new(),

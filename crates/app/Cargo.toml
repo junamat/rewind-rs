@@ -18,12 +18,20 @@ egui = "0.38.1"
 egui-phosphor = { version = "0.15.0", default-features = false, features = ["fill", "bold", "regular"] }
 egui-wgpu = "0.38.1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+interprocess = "2.4.11"
 rewind-core.workspace = true
 rewind-library.workspace = true
 rfd = "0.18.0"
 serde = "1.0.230"
 serde_json = "1.0.158"
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "ogg", "vorbis", "wav", "pcm", "aac", "isomp4", "flac"] }
+tray-icon = { version = "0.29.0", default-features = false, features = ["ksni"] }
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 egui_kittest = { version = "0.38.1", features = ["wgpu", "eframe"] }

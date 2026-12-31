@@ -35,6 +35,20 @@ artifacts of the last successful [build](https://github.com/junamat/rewind-rs/ac
 
 It needs a graphics card with Vulkan, or DirectX 12 on Windows.
 
+## In the background
+
+Closing the window leaves an icon in the system tray, which only checks once a second whether there is a
+new play. When you save the replay of a failed play, the window comes back with it at the last miss.
+Finished maps do not interrupt you: they are there the next time you look. All of this can be changed in
+the settings. Note that osu!lazer only keeps a failed play if you save its replay before retrying.
+
+`rewind-rs --latest` shows the last play in the window that is already open, or in a new one. Bind it to a
+key in your desktop to have it at hand, for example in Hyprland:
+
+```lua
+hl.bind("SUPER + R", hl.dsp.exec_cmd("rewind-rs --latest"))
+```
+
 ## Shortcuts
 
 | | |

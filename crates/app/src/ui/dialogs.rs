@@ -91,6 +91,7 @@ pub fn settings(
             section(ui, "PLAYS");
             line(ui, "After saving a failed play", |ui| reaction(ui, &mut settings.after_failing));
             line(ui, "After finishing a map", |ui| reaction(ui, &mut settings.after_finishing));
+            line(ui, "Stay in the tray when the window is closed", |ui| _ = switch(ui, &mut settings.stay_in_tray));
             line(ui, "Open replays when they are exported", |ui| _ = switch(ui, &mut settings.open_exports));
             section(ui, "OSU! FOLDERS");
             choose = folders(ui, settings, problems);
