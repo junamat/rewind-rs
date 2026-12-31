@@ -1,6 +1,6 @@
 //! The page where a replay is watched.
 
-use super::theme::slide;
+use super::theme::{WHEEL_STEP, slide};
 use super::{hud, playbar};
 use crate::render::gpu::SceneCallback;
 use crate::render::playfield::{self, Options, View};
@@ -32,6 +32,9 @@ pub fn show(
     }
     playbar::show(ui, bar, viewer, settings)
 }
+
+/// What each step of the wheel counts for in the replay, compared with `WHEEL_STEP`.
+const REPLAY_STEP: f32 = 40.0;
 
 fn show_stage(ui: &mut Ui, stage: Rect, viewer: &mut Viewer, settings: &Settings, target: TextureFormat) {
     let ppp = ui.ctx().pixels_per_point();
@@ -79,9 +82,20 @@ fn show_stage(ui: &mut Ui, stage: Rect, viewer: &mut Viewer, settings: &Settings
     }
     let on_lanes = hud::lanes(ui, lanes, viewer);
 
+    // Even if the pointer is elsewhere, because the movement goes on for some frames after the event.
+    viewer.scrolls_by_lines = ui.input(|i| last_scroll_is_by_lines(&i.events)).unwrap_or(viewer.scrolls_by_lines);
+
     if response.hovered() || on_lanes.hovered() {
         wheel(ui, viewer);
     }
+}
+
+/// Whether the latest scroll comes from a wheel, which counts steps instead of a distance.
+fn last_scroll_is_by_lines(events: &[egui::Event]) -> Option<bool> {
+    events.iter().rev().find_map(|event| match event {
+        egui::Event::MouseWheel { unit, .. } => Some(*unit == egui::MouseWheelUnit::Line),
+        _ => None,
+    })
 }
 
 /// The wheel moves through the replay, or zooms the keys while Alt is held.
@@ -90,6 +104,8 @@ fn wheel(ui: &Ui, viewer: &mut Viewer) {
     if scroll == 0.0 {
         return;
     }
+    // Lists move faster with a wheel, but the replay does not. Touchpads give an exact distance.
+    let scroll = if viewer.scrolls_by_lines { scroll * REPLAY_STEP / WHEEL_STEP } else { scroll };
     if alt {
         viewer.key_window = (viewer.key_window * (1.0 - scroll as f64 * 0.004)).clamp(100.0, 2000.0);
     } else {

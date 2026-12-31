@@ -41,6 +41,8 @@ pub struct Viewer {
     pub keys: Vec<Key>,
     /// Real milliseconds at each side of the key overlay.
     pub key_window: f64,
+    /// The latest scroll came from a wheel, not from a touchpad.
+    pub scrolls_by_lines: bool,
 }
 
 impl Viewer {
@@ -58,6 +60,7 @@ impl Viewer {
             picture: None,
             start,
             key_window: 590.0,
+            scrolls_by_lines: false,
         }
     }
 

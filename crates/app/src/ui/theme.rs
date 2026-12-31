@@ -18,6 +18,8 @@ pub const LINE: Color32 = Color32::from_rgb(44, 49, 64);
 /// Menus, and controls that hold several choices.
 pub const RAISED: Color32 = Color32::from_rgb(38, 43, 56);
 /// The outline of what is off, and scroll bars.
+/// How far lists move with each step of the wheel, which is about two plays.
+pub const WHEEL_STEP: f32 = 120.0;
 pub const OUTLINE: Color32 = Color32::from_rgb(107, 114, 136);
 /// The choice of a menu, and controls that are off.
 pub const OFF: Color32 = Color32::from_rgb(58, 65, 83);
@@ -91,6 +93,7 @@ pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 
     ctx.set_theme(egui::Theme::Dark);
+    ctx.options_mut(|o| o.input_options.line_scroll_speed = WHEEL_STEP);
     ctx.all_styles_mut(|style| {
         use egui::TextStyle;
         style.text_styles = [

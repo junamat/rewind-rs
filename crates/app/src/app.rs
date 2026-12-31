@@ -969,6 +969,49 @@ mod tests {
                 harness.step();
             }
         };
+        let notch = |harness: &mut Harness<App>, place: egui::Pos2, unit, delta: f32| {
+            harness.hover_at(place);
+            harness.step();
+            harness.event(egui::Event::MouseWheel {
+                unit,
+                delta: vec2(0.0, delta),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            });
+            for _ in 0..40 {
+                harness.step();
+            }
+        };
+        let (line, point) = (egui::MouseWheelUnit::Line, egui::MouseWheelUnit::Point);
+        harness.state_mut().home.go_to_top();
+        harness.step();
+        for (unit, delta, expected) in [(line, -1.0, 120.0), (line, -2.0, 360.0), (point, -30.0, 390.0)] {
+            notch(&mut harness, pos2(300.0, 500.0), unit, delta);
+            let scrolled = harness.state().home.scrolled();
+            assert!((scrolled - expected).abs() < 1.0, "the library is at {scrolled} instead of {expected}");
+        }
+        harness.state_mut().page = Page::Analyzer;
+        let rate = session.rules.rate;
+        harness.state().viewer.as_ref().unwrap().clock.seek(20_000.0);
+        for (unit, delta, expected) in [(line, -1.0, 48.0), (point, -30.0, 36.0), (line, 2.0, -96.0)] {
+            let time = |harness: &Harness<App>| harness.state().viewer.as_ref().unwrap().clock.now();
+            let before = time(&harness);
+            notch(&mut harness, pos2(650.0, 400.0), unit, delta);
+            let moved = (time(&harness) - before) / rate;
+            assert!((moved - expected).abs() < 0.1, "the replay moves {moved} instead of {expected}");
+        }
+        let window = |harness: &Harness<App>| harness.state().viewer.as_ref().unwrap().key_window;
+        let before = window(&harness);
+        harness.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+        notch(&mut harness, pos2(650.0, 400.0), line, 1.0);
+        harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        harness.step();
+        let zoomed = window(&harness) / before;
+        assert!((0.84..0.87).contains(&zoomed), "one step leaves {zoomed} of the keys");
+        harness.state_mut().viewer.as_mut().unwrap().key_window = before;
+        harness.state_mut().page = Page::Home;
+        harness.step();
         // What is typed goes to the search, from the first letter.
         let send = |harness: &mut Harness<App>, key: Key, text: &str, modifiers: egui::Modifiers| {
             // In the same frame, as they come from a real keyboard.
