@@ -1,0 +1,482 @@
+use crate::audio::Output;
+use crate::library::{self, Library, Loaded, News};
+use crate::settings::Settings;
+use crate::ui::dialogs::{self, Folder, Found};
+use crate::ui::home::{self, Home};
+use crate::ui::theme::*;
+use crate::ui::{analyzer, playbar};
+use crate::viewer::Viewer;
+use egui::{Align2, Color32, Key, Rect, Sense, Ui, pos2, vec2};
+use egui_wgpu::wgpu::TextureFormat;
+use rewind_library::ClientKind;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+const SIDEBAR: f32 = 80.0;
+const PADDING: f32 = 16.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Home,
+    Analyzer,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dialog {
+    Settings,
+    Help,
+}
+
+enum Picked {
+    Replay(PathBuf),
+    Folder(Folder, PathBuf),
+}
+
+struct Toast {
+    text: String,
+    since: Instant,
+    is_error: bool,
+}
+
+pub struct App {
+    page: Page,
+    settings: Settings,
+    saved: Settings,
+    library: Library,
+    home: Home,
+    viewer: Option<Viewer>,
+    loading: Option<Receiver<Loaded>>,
+    /// The replay itself is not ready yet; its song or background may come later.
+    waiting: bool,
+    dialog: Option<Dialog>,
+    picked: Option<Receiver<Picked>>,
+    toast: Option<Toast>,
+    screenshot: Option<Receiver<Result<PathBuf, String>>>,
+    target: TextureFormat,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext, replay: Option<PathBuf>) -> App {
+        install(&cc.egui_ctx);
+        let settings = Settings::load();
+        let library = open_library(&settings, &cc.egui_ctx);
+        let target = cc.wgpu_render_state.as_ref().expect("the app always uses wgpu").target_format;
+        let mut app = App {
+            page: Page::Home,
+            saved: settings.clone(),
+            settings,
+            library,
+            home: Home::new(cc.egui_ctx.clone()),
+            viewer: None,
+            loading: None,
+            waiting: false,
+            dialog: None,
+            picked: None,
+            toast: None,
+            screenshot: None,
+            target,
+        };
+        if let Some(path) = replay {
+            app.open(path, &cc.egui_ctx);
+        }
+        app
+    }
+
+    pub fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if let Some(viewer) = &self.viewer {
+            viewer.clock.pause();
+        }
+        self.loading = Some(library::load(path, self.library.clients.clone(), ctx.clone()));
+        self.waiting = true;
+        self.page = Page::Analyzer;
+    }
+
+    fn notify(&mut self, text: impl Into<String>, is_error: bool) {
+        self.toast = Some(Toast { text: text.into(), since: Instant::now(), is_error });
+    }
+
+    fn receive(&mut self, ctx: &egui::Context) {
+        let news: Vec<News> = self.library.news.try_iter().collect();
+        for news in news {
+            match news {
+                News::Scores(scores) => self.home.set_scores(scores),
+                News::Problem(text) => self.notify(text, true),
+                News::Exported(path) if self.settings.open_exports => self.open(path, ctx),
+                News::Exported(_) => {}
+            }
+        }
+        let loaded: Vec<Loaded> = self.loading.iter().flat_map(|l| l.try_iter()).collect();
+        for loaded in loaded {
+            match loaded {
+                Loaded::Session(session) => {
+                    let viewer = Viewer::new(*session, self.settings.effective_volume());
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{} – rewind", viewer.session.title)));
+                    viewer.toggle();
+                    self.viewer = Some(viewer);
+                    self.waiting = false;
+                }
+                Loaded::Picture(picture) => {
+                    if let Some(viewer) = &mut self.viewer {
+                        viewer.picture = Some(picture);
+                    }
+                }
+                Loaded::Song(song) => {
+                    if let Some(viewer) = &mut self.viewer {
+                        match Output::start(song, viewer.clock.clone(), self.settings.audio_offset) {
+                            Ok(output) => viewer.audio = Some(output),
+                            Err(e) => self.notify(format!("There is no sound: {e}"), true),
+                        }
+                    }
+                }
+                Loaded::Failed(text) => {
+                    self.waiting = false;
+                    if self.viewer.is_none() {
+                        self.page = Page::Home;
+                    }
+                    self.notify(text, true);
+                }
+                Loaded::Warning(text) => self.notify(text, false),
+            }
+        }
+        if let Some(picked) = self.picked.as_ref().and_then(|p| p.try_recv().ok()) {
+            self.picked = None;
+            match picked {
+                Picked::Replay(path) => self.open(path, ctx),
+                Picked::Folder(Folder::Lazer, path) => self.settings.lazer_folder = Some(path),
+                Picked::Folder(Folder::Stable, path) => self.settings.stable_folder = Some(path),
+            }
+        }
+        if let Some(saved) = self.screenshot.as_ref().and_then(|s| s.try_recv().ok()) {
+            self.screenshot = None;
+            match saved {
+                Ok(path) => self.notify(format!("Saved to {}", path.display()), false),
+                Err(e) => self.notify(format!("Could not save the screenshot: {e}"), true),
+            }
+        }
+    }
+
+    fn take_screenshot(&mut self, ctx: &egui::Context) {
+        let (sender, receiver) = channel();
+        self.screenshot = Some(receiver);
+        let repaint = ctx.clone();
+        let callback = egui::ScreenshotCallback::new(move |image| {
+            // Encoding takes a while and this runs in the interface thread.
+            std::thread::spawn(move || {
+                let _ = sender.send(save_screenshot(&image));
+                repaint.request_repaint();
+            });
+        });
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(callback));
+    }
+
+    /// Asks for a file in another thread, because the dialog blocks until it is closed.
+    fn pick(&mut self, ctx: &egui::Context, folder: Option<Folder>) {
+        let (sender, receiver) = channel();
+        self.picked = Some(receiver);
+        let ctx = ctx.clone();
+        let start = self.library.clients.iter().map(|c| c.exports()).find(|p| p.is_dir());
+        std::thread::spawn(move || {
+            let picked = match folder {
+                Some(folder) => rfd::FileDialog::new().pick_folder().map(|p| Picked::Folder(folder, p)),
+                None => {
+                    let mut dialog = rfd::FileDialog::new().add_filter("osu! replay", &["osr"]);
+                    if let Some(start) = start {
+                        dialog = dialog.set_directory(start);
+                    }
+                    dialog.pick_file().map(Picked::Replay)
+                }
+            };
+            if let Some(picked) = picked {
+                let _ = sender.send(picked);
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::O)) {
+            self.pick(ctx, None);
+        }
+        let dropped = ctx.input(|i| i.raw.dropped_files.iter().next().map(|f| f.path().to_owned()));
+        if let Some(path) = dropped {
+            self.open(path, ctx);
+        }
+        let Some(viewer) = &mut self.viewer else { return };
+        if self.page != Page::Analyzer || self.dialog.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let shown = self.settings.shown_events;
+        ctx.input(|i| {
+            let step = match i.modifiers {
+                m if m.command => 1.0,
+                m if m.shift => 1000.0,
+                _ => 1000.0 / 60.0 * viewer.session.rules.rate,
+            };
+            for event in &i.events {
+                let egui::Event::Key { key, pressed: true, repeat, .. } = event else { continue };
+                match key {
+                    Key::ArrowLeft | Key::A => {
+                        viewer.clock.pause();
+                        viewer.nudge(-step);
+                    }
+                    Key::ArrowRight | Key::D => {
+                        viewer.clock.pause();
+                        viewer.nudge(step);
+                    }
+                    Key::ArrowUp | Key::W => viewer.step_speed(1),
+                    Key::ArrowDown | Key::S => viewer.step_speed(-1),
+                    Key::Q => viewer.jump(-1, &shown),
+                    Key::E => viewer.jump(1, &shown),
+                    _ if *repeat => {}
+                    Key::Space => viewer.toggle(),
+                    Key::F => viewer.hidden = !viewer.hidden,
+                    Key::H => self.settings.show_panels = !self.settings.show_panels,
+                    Key::M => self.settings.muted = !self.settings.muted,
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    fn sidebar(&mut self, ui: &mut Ui, rect: Rect) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, 0, PAPER);
+        let x = rect.center().x;
+        painter.text(pos2(x, rect.top() + 28.0), Align2::CENTER_CENTER, icon::REWIND, icons(28.0), TEXT);
+        painter.text(pos2(x, rect.top() + 48.0), Align2::CENTER_CENTER, "REWIND", medium(9.0), TEXT);
+        painter.hline(x - 26.0..=x + 26.0, rect.top() + 64.0, egui::Stroke::new(1.0, Color32::from_rgb(64, 64, 64)));
+        let pages = [(Page::Home, icon::HOUSE, "Recent plays"), (Page::Analyzer, icon::MICROSCOPE, "Analyzer")];
+        for (n, (page, glyph, name)) in pages.into_iter().enumerate() {
+            let at = Rect::from_center_size(pos2(x, rect.top() + 94.0 + n as f32 * 50.0), vec2(44.0, 44.0));
+            let enabled = page == Page::Home || self.viewer.is_some() || self.waiting;
+            let sense = if enabled { Sense::click() } else { Sense::hover() };
+            let response = ui.interact(at, ui.scope_id().with(name), sense);
+            let tint = match (self.page == page, enabled) {
+                (true, _) => PRIMARY,
+                (false, true) => TEXT,
+                (false, false) => Color32::from_rgb(80, 80, 80),
+            };
+            paint_icon_button(ui, at, &response, glyph, 24.0, tint);
+            if response.on_hover_text(name).clicked() {
+                self.page = page;
+            }
+        }
+        let at = Rect::from_center_size(pos2(x, rect.bottom() - 34.0), vec2(44.0, 44.0));
+        let response = ui.interact(at, ui.scope_id().with("settings"), Sense::click());
+        paint_icon_button(ui, at, &response, icon::GEAR, 24.0, SECONDARY);
+        if response.on_hover_text("Settings").clicked() {
+            self.dialog = Some(Dialog::Settings);
+        }
+    }
+
+    fn content(&mut self, ui: &mut Ui, rect: Rect) {
+        let ctx = ui.ctx().clone();
+        if self.page == Page::Home {
+            match self.home.show(ui, rect, !self.library.clients.is_empty()) {
+                Some(home::Action::Open(path)) => self.open(path, &ctx),
+                Some(home::Action::Browse) => self.pick(&ctx, None),
+                None => {}
+            }
+            return;
+        }
+        if self.waiting {
+            paper(ui.painter(), rect);
+            let spinner = Rect::from_center_size(rect.center(), vec2(48.0, 48.0));
+            ui.put(spinner, egui::Spinner::new().size(40.0).color(PRIMARY));
+            return;
+        }
+        let Some(viewer) = &mut self.viewer else { return };
+        let action = analyzer::show(ui, rect, viewer, &mut self.settings, self.target);
+        if viewer.clock.is_playing() {
+            if viewer.clock.has_ended() {
+                viewer.clock.pause();
+            }
+            ctx.request_repaint();
+        }
+        match action {
+            Some(playbar::Action::Settings) => self.dialog = Some(Dialog::Settings),
+            Some(playbar::Action::Help) => self.dialog = Some(Dialog::Help),
+            Some(playbar::Action::Open) => self.pick(&ctx, None),
+            Some(playbar::Action::Screenshot) => self.take_screenshot(&ctx),
+            None => {}
+        }
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        let close = match self.dialog {
+            Some(Dialog::Settings) => {
+                let folder = |kind| {
+                    self.library.clients.iter().find(|c| c.kind() == kind).map(|c| c.folder().to_owned())
+                };
+                let found = Found { lazer: folder(ClientKind::Lazer), stable: folder(ClientKind::Stable) };
+                let (close, choose) = dialogs::settings(ctx, &mut self.settings, &found);
+                if let Some(folder) = choose {
+                    self.pick(ctx, Some(folder));
+                }
+                close
+            }
+            Some(Dialog::Help) => dialogs::help(ctx),
+            None => false,
+        };
+        if close {
+            self.dialog = None;
+        }
+    }
+
+    fn show_toast(&mut self, ctx: &egui::Context) {
+        const LIFE: f32 = 5.0;
+        let Some(toast) = &self.toast else { return };
+        let age = toast.since.elapsed().as_secs_f32();
+        if age > LIFE {
+            self.toast = None;
+            return;
+        }
+        let shown = (age / 0.2).min((LIFE - age) / 0.4).clamp(0.0, 1.0);
+        let screen = ctx.content_rect();
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("toast")));
+        let width = (screen.width() - 200.0).max(200.0);
+        let text = elided(&painter, &toast.text, regular(14.0), faded(TEXT, shown), width);
+        let size = text.size() + vec2(56.0, 24.0);
+        let center = pos2(screen.center().x + SIDEBAR * 0.5, screen.bottom() - 124.0 + (1.0 - shown) * 12.0);
+        let rect = Rect::from_center_size(center, size);
+        let (fill, glyph) = if toast.is_error {
+            (Color32::from_rgb(140, 44, 44), icon::WARNING_CIRCLE)
+        } else {
+            (Color32::from_rgb(50, 50, 50), icon::INFO)
+        };
+        painter.rect_filled(rect, 6, faded(fill, shown));
+        painter.text(pos2(rect.left() + 24.0, center.y), Align2::CENTER_CENTER, glyph, icons(18.0), faded(TEXT, shown));
+        painter.galley(pos2(rect.left() + 42.0, center.y - text.size().y * 0.5), text, TEXT);
+        ctx.request_repaint_after(Duration::from_millis(if shown < 1.0 { 16 } else { 200 }));
+    }
+
+    fn apply_settings(&mut self, ctx: &egui::Context) {
+        if self.settings == self.saved || ctx.input(|i| i.pointer.any_down()) {
+            // Sound changes should be heard while the slider is still being dragged.
+            self.apply_sound();
+            return;
+        }
+        self.apply_sound();
+        let folders = |s: &Settings| (s.lazer_folder.clone(), s.stable_folder.clone());
+        if folders(&self.settings) != folders(&self.saved) {
+            self.library = open_library(&self.settings, ctx);
+        }
+        self.settings.save();
+        self.saved = self.settings.clone();
+    }
+
+    fn apply_sound(&self) {
+        if let Some(viewer) = &self.viewer {
+            viewer.clock.set_volume(self.settings.effective_volume());
+            if let Some(audio) = &viewer.audio {
+                audio.set_offset(self.settings.audio_offset);
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.receive(&ctx);
+        self.shortcuts(&ctx);
+        let screen = ctx.content_rect();
+        ui.painter().rect_filled(screen, 0, BACKGROUND);
+        self.sidebar(ui, Rect::from_min_size(screen.min, vec2(SIDEBAR, screen.height())));
+        let content = Rect::from_min_max(pos2(screen.left() + SIDEBAR, screen.top()), screen.max).shrink(PADDING);
+        self.content(ui, content);
+        self.dialogs(&ctx);
+        self.show_toast(&ctx);
+        self.apply_settings(&ctx);
+    }
+}
+
+fn open_library(settings: &Settings, ctx: &egui::Context) -> Library {
+    Library::open(settings.lazer_folder.as_deref(), settings.stable_folder.as_deref(), ctx.clone())
+}
+
+fn save_screenshot(image: &egui::ColorImage) -> Result<PathBuf, String> {
+    let folder = dirs::picture_dir().or_else(dirs::home_dir).ok_or("there is no pictures folder")?.join("rewind");
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let path = folder.join(format!("rewind-{seconds}.png"));
+    write_png(image, &path)?;
+    Ok(path)
+}
+
+fn write_png(image: &egui::ColorImage, path: &Path) -> Result<(), String> {
+    let [width, height] = image.resolution().map(|v| v as u32);
+    let bytes: Vec<u8> = image.pixels().iter().flat_map(|p| [p.r(), p.g(), p.b()]).collect();
+    image::save_buffer(path, &bytes, width, height, image::ExtendedColorType::Rgb8).map_err(|e| e.to_string())
+}
+
+/// Renders pages without a window. Run it with `REWIND_REPLAY=… REWIND_SHOTS=folder
+/// cargo test -p rewind-rs --release -- --ignored shots`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+
+    fn settle(harness: &mut Harness<App>, mut ready: impl FnMut(&App) -> bool) {
+        for _ in 0..600 {
+            harness.step();
+            if ready(harness.state()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for _ in 0..12 {
+            harness.step();
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a GPU, osu! and a replay"]
+    fn shots() {
+        let folder = PathBuf::from(std::env::var_os("REWIND_SHOTS").expect("where to save the images"));
+        let replay = std::env::var_os("REWIND_REPLAY").map(PathBuf::from).expect("which replay to show");
+        let size = std::env::var("REWIND_SIZE").ok().and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some(vec2(w.parse().ok()?, h.parse().ok()?))
+        });
+        let mut harness = Harness::builder()
+            .with_size(size.unwrap_or(vec2(1440.0, 860.0)))
+            .wgpu()
+            .build_eframe(|cc| {
+                cc.egui_ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                App::new(cc, Some(replay))
+            });
+        settle(&mut harness, |app| app.viewer.as_ref().is_some_and(|v| v.picture.is_some()));
+        let shot = |harness: &mut Harness<App>, name: &str| {
+            for _ in 0..12 {
+                harness.step();
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            harness.render().expect("it can be drawn").save(folder.join(name)).unwrap();
+        };
+
+        let app = harness.state_mut();
+        app.toast = None;
+        let viewer = app.viewer.as_ref().unwrap();
+        viewer.clock.pause();
+        let session = viewer.session.clone();
+        let misses = &session.analysis.misses;
+        for (n, miss) in misses.iter().step_by((misses.len() / 4).max(1)).take(4).enumerate() {
+            harness.state().viewer.as_ref().unwrap().clock.seek(session.moment(miss) + 1.0);
+            shot(&mut harness, &format!("miss{n}.png"));
+        }
+        let slider = session.map.objects.iter().skip(40).find(|o| o.slider().is_some_and(|s| s.spans > 1));
+        if let Some(slider) = slider.or(session.map.objects.iter().find(|o| o.slider().is_some())) {
+            harness.state().viewer.as_ref().unwrap().clock.seek(slider.time + slider.duration() * 0.3);
+            shot(&mut harness, "slider.png");
+        }
+        harness.state_mut().dialog = Some(Dialog::Settings);
+        shot(&mut harness, "settings.png");
+        harness.state_mut().dialog = None;
+        harness.state_mut().page = Page::Home;
+        settle(&mut harness, |app| app.home.has_scores());
+        std::thread::sleep(Duration::from_millis(1500));
+        shot(&mut harness, "home.png");
+    }
+}
