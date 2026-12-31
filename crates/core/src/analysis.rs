@@ -8,8 +8,9 @@ use crate::playable::{HitObject, Playable};
 use crate::replay::Replay;
 use crate::sim::{Judgement, Outcome, Part, Press, PressTarget, Rules, Simulation};
 
-/// A cursor that reaches the note this soon after the tap was on its way, not short of it.
-const LATE_AIM: f64 = 50.0;
+/// When the cursor was on the note this close to the tap, the problem was timing, not distance.
+/// It is one frame at 60 Hz: any longer and it hides most of the overaim and underaim.
+const AIM_TIMING: f64 = 16.0;
 /// Taps this long after the hit window has closed still count as an attempt.
 const LATE_TAP: f64 = 100.0;
 /// How far back to look when the direction has to come from the movement of the cursor.
@@ -272,11 +273,11 @@ impl Context<'_> {
         }
 
         let rate = self.rules.rate;
-        if self.was_inside(i, press.time, press.time + LATE_AIM * rate) {
+        if self.was_inside(i, press.time, press.time + AIM_TIMING * rate) {
             return Cause::LateAim;
         }
         if let Some(next) = self.map.objects.get(i + 1).filter(|n| !n.is_spinner())
-            && self.was_inside(i, note.time - self.rules.windows.meh, press.time)
+            && self.was_inside(i, press.time - AIM_TIMING * rate, press.time)
         {
             let to_next = next.pos - note.pos;
             let away = press.pos - note.pos;
@@ -464,7 +465,7 @@ mod tests {
     fn leaving_or_arriving_at_the_wrong_moment_is_not_a_geometric_error() {
         let left_early = middle(&[
             (1250.0, 300.0, 100.0, false, false),
-            (1270.0, 300.0, 100.0, false, false),
+            (1290.0, 300.0, 100.0, false, false),
             (1300.0, 300.0, 150.0, false, true),
             (1350.0, 300.0, 250.0, false, false),
         ]);
@@ -472,7 +473,7 @@ mod tests {
         let arrived_late = middle(&[
             (1280.0, 200.0, 100.0, false, false),
             (1300.0, 240.0, 100.0, false, true),
-            (1320.0, 300.0, 100.0, false, true),
+            (1310.0, 300.0, 100.0, false, true),
             (1460.0, 300.0, 100.0, false, false),
         ]);
         assert_eq!(arrived_late, [(1, Cause::LateAim)]);
