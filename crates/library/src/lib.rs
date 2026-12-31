@@ -127,6 +127,11 @@ pub fn open_clients(lazer: Option<&Path>, stable: Option<&Path>) -> Vec<Box<dyn 
     clients
 }
 
+/// The identifier that replays use for their beatmap.
+pub fn md5_hex(bytes: &[u8]) -> String {
+    format!("{:x}", md5::compute(bytes))
+}
+
 fn resolve_ignoring_case(folder: &Path, name: &str) -> Option<PathBuf> {
     // Names come from downloaded beatmaps, so they must not lead outside of the folder.
     let mut path = folder.to_owned();

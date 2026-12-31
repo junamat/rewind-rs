@@ -139,6 +139,8 @@ pub struct Simulation {
     pub presses: Vec<Press>,
     /// For each object, the changes of slider tracking as `(time, tracking)`.
     pub tracking: Vec<Vec<(f64, bool)>>,
+    /// Every full turn completed on a spinner, as `(time, object)`.
+    pub spins: Vec<(f64, usize)>,
     /// Objects from this one on were never reached because the replay ends earlier.
     pub reached: usize,
 }
@@ -469,7 +471,10 @@ impl Engine<'_> {
                 Kind::Spinner(spinner) => {
                     let active = object.time <= self.time && self.time < object.end_time && self.buttons.any();
                     let spin = &mut self.states[i].spin;
+                    let before = spin.completed;
                     spin.update(self.cursor, active, self.rules.rate);
+                    let after = spin.completed;
+                    self.out.spins.extend((before..after).map(|_| (self.time, i)));
                     if self.time >= object.end_time {
                         let progress = if spinner.spins_required == 0 {
                             1.0

@@ -63,6 +63,8 @@ pub struct Beatmap {
     pub velocity: Vec<VelocityPoint>,
     pub combo_colours: Vec<[u8; 3]>,
     pub objects: Vec<RawObject>,
+    /// Start and end of each break.
+    pub breaks: Vec<(f64, f64)>,
 }
 
 #[derive(Debug)]
@@ -175,6 +177,7 @@ impl Parser {
                 velocity: Vec::new(),
                 combo_colours: Vec::new(),
                 objects: Vec::new(),
+                breaks: Vec::new(),
             },
         }
     }
@@ -259,8 +262,16 @@ impl Parser {
 
     fn event(&mut self, line: &str) -> Option<()> {
         let mut parts = line.split(',');
-        if matches!(parts.next()?, "0" | "Background") {
-            self.map.background_file = parts.nth(1)?.trim_matches('"').replace('\\', "/");
+        match parts.next()? {
+            "0" | "Background" => {
+                self.map.background_file = parts.nth(1)?.trim_matches('"').replace('\\', "/");
+            }
+            "2" | "Break" => {
+                let mut time = || Some(parts.next()?.trim().parse::<f64>().ok()? + self.offset);
+                let (start, end) = (time()?, time()?);
+                self.map.breaks.push((start, end.max(start)));
+            }
+            _ => {}
         }
         Some(())
     }

@@ -79,12 +79,12 @@ impl Cause {
             Cause::Sideways => "The cursor was off to one side",
             Cause::EarlyAim => "The cursor left before the tap",
             Cause::LateAim => "The cursor arrived after the tap",
-            Cause::NoTap => "The cursor was on the note, but no key was pressed",
+            Cause::NoTap => "On the note, but no key was pressed",
             Cause::EarlyTap => "Tapped too early to score",
             Cause::LateTap => "Tapped after the hit window",
-            Cause::NoteLock => "The previous note was still blocking this one",
-            Cause::ExtraTap => "Tapped again right after the previous note",
-            Cause::StuckKey => "A key was still held from an earlier note",
+            Cause::NoteLock => "An earlier note was still blocking it",
+            Cause::ExtraTap => "Second tap for the previous note",
+            Cause::StuckKey => "A key was still held from before",
         }
     }
 
@@ -259,7 +259,7 @@ impl Context<'_> {
     fn explain_tap(&self, i: usize, p: usize, aim: AimError) -> Cause {
         let note = &self.map.objects[i];
         let press = &self.sim.presses[p];
-        if matches!(press.target, PressTarget::Blocked(_)) {
+        if press.target == PressTarget::Blocked(i) {
             return Cause::NoteLock;
         }
         if self.is_inside(i, press.pos) {

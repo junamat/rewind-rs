@@ -7,5 +7,6 @@ pub mod mods;
 pub mod path;
 pub mod playable;
 pub mod replay;
+pub mod score;
 pub mod sim;
 pub mod stats;
