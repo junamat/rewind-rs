@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const DATABASE: &str = "client.realm";
+/// `ScoreRank.F`
+const FAILED: i64 = -1;
 
 pub struct Lazer {
     name: Arc<str>,
@@ -151,6 +153,7 @@ impl Client for Lazer {
             let (score_files, score_map) = (col(&scores, "Files")?, col(&scores, "BeatmapInfo")?);
             let (accuracy, date) = (col(&scores, "Accuracy")?, col(&scores, "Date")?);
             let (mods, statistics) = (col(&scores, "Mods")?, col(&scores, "Statistics")?);
+            let rank = col(&scores, "Rank")?;
             let (combo, user) = (col(&scores, "MaxCombo")?, col(&scores, "User")?);
             let (title, artist) = (col(&metadata, "Title")?, col(&metadata, "Artist")?);
             let background = col(&metadata, "BackgroundFile")?;
@@ -224,6 +227,7 @@ impl Client for Lazer {
                     accuracy: scores.double(row, accuracy)?,
                     misses: count(&statistics, "miss"),
                     max_combo: scores.int(row, combo)?.unwrap_or(0) as u32,
+                    failed: scores.int(row, rank)? == Some(FAILED),
                     date: scores.timestamp(row, date)?.unwrap_or(0),
                     background: image,
                 });

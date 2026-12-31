@@ -116,6 +116,14 @@ impl Viewer {
         }
     }
 
+    /// Pauses at the last miss, usually the reason why a play was failed.
+    pub fn jump_to_last_miss(&self) {
+        let session = &self.session;
+        if let Some(last) = session.analysis.misses.iter().map(|m| session.moment(m)).reduce(f64::max) {
+            self.stop_at(last);
+        }
+    }
+
     fn jump_among(&self, times: impl Iterator<Item = f64>, direction: i32) -> bool {
         let now = self.clock.now();
         let target = if direction > 0 {

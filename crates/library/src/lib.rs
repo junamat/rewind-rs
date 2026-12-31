@@ -93,6 +93,8 @@ pub struct Score {
     pub accuracy: f64,
     pub misses: u32,
     pub max_combo: u32,
+    /// The player died before the end.
+    pub failed: bool,
     /// Seconds since the Unix epoch.
     pub date: i64,
     /// An image, or the beatmap that names it when only the beatmap knows.

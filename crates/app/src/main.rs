@@ -5,6 +5,7 @@ mod app;
 mod audio;
 mod clock;
 mod library;
+mod plays;
 mod render;
 mod session;
 mod settings;

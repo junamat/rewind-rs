@@ -9,7 +9,7 @@ A replay analyzer for osu!standard that tells you **why** you missed. It is a re
 
 - Reads your plays straight from osu!lazer's and osu!stable's own files, without exporting anything, and from
   any other client that stores them like one of those.
-  It never writes to them.
+  It never writes to their files.
 - Plays the replay with its song at any speed, frame by frame if you want.
 - Names the cause of every miss:
 
@@ -22,6 +22,7 @@ A replay analyzer for osu!standard that tells you **why** you missed. It is a re
   | late aim | arrived after the tap | extra tap | second tap for the previous note |
   | | | stuck key | a key was still held from before |
 
+- Opens with your last play, and keeps every other one in a library that you can search, filter and sort.
 - Judges the same replay with the rules of osu!stable or osu!lazer, starting with those of the client
   it was played in, to see what note lock or slider rules would have changed.
 - Shows the keys around each note, aim relative to the direction of the movement, hit errors, slider
@@ -45,6 +46,9 @@ It needs a graphics card with Vulkan, or DirectX 12 on Windows.
 | Wheel | Move through the replay (`Alt`: zoom the key overlay) |
 | `R` | Switch between the rules of stable and lazer |
 | `F` / `H` / `M` | Hidden / panels / mute |
+| `L` | Recent plays |
+| `Page Up` / `Page Down` | Newer or older play |
+| `Ctrl+F` | Search in the library |
 | `Ctrl+O` | Open a replay |
 
 You can also drop an `.osr` on the window or pass it as an argument.

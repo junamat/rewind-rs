@@ -144,6 +144,8 @@ impl Client for Stable {
                 accuracy: (great * 300.0 + ok * 100.0 + meh * 50.0) / (total * 300.0),
                 misses: raw.counts[3] as u32,
                 max_combo: raw.max_combo as u32,
+                // It does not keep failed plays.
+                failed: false,
                 date: (raw.ticks - UNIX_EPOCH_TICKS) / 10_000_000,
                 background: Some(map.osu.clone()),
             });

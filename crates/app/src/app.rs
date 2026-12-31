@@ -1,15 +1,16 @@
 use crate::audio::Output;
 use crate::library::{self, Library, Loaded, News};
-use crate::settings::Settings;
+use crate::plays;
+use crate::settings::{Reaction, Settings};
 use crate::ui::dialogs::{self, Choose};
 use crate::ui::home::{self, Home};
 use crate::ui::theme::*;
-use crate::ui::{analyzer, playbar};
+use crate::ui::{analyzer, playbar, recent};
 use crate::viewer::Viewer;
 use egui::{Align2, Color32, Key, Rect, Sense, Ui, pos2, vec2};
 use egui_wgpu::wgpu::TextureFormat;
 use rewind_core::sim::Ruleset;
-use rewind_library::{ClientKind, Folder};
+use rewind_library::{ClientKind, Folder, Score};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
@@ -35,6 +36,21 @@ enum Picked {
     Folder(Choose, PathBuf),
 }
 
+/// How to start watching a replay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    Playing,
+    Paused,
+    AtLastMiss,
+}
+
+/// A play that appeared while the user was watching another one.
+struct Arrival {
+    replay: PathBuf,
+    name: String,
+    start: Start,
+}
+
 struct Toast {
     text: String,
     since: Instant,
@@ -50,6 +66,14 @@ pub struct App {
     problems: HashMap<usize, String>,
     home: Home,
     viewer: Option<Viewer>,
+    /// The replay in the viewer, or the one that is loading.
+    current: Option<PathBuf>,
+    start: Start,
+    /// Show the most recent play as soon as the list is known.
+    wants_latest: Option<Start>,
+    arrival: Option<Arrival>,
+    was_focused: bool,
+    show_recent: bool,
     loading: Option<Receiver<Loaded>>,
     /// The replay itself is not ready yet; its song or background may come later.
     waiting: bool,
@@ -75,6 +99,12 @@ impl App {
             problems: HashMap::new(),
             home: Home::new(cc.egui_ctx.clone()),
             viewer: None,
+            current: None,
+            start: Start::Paused,
+            wants_latest: None,
+            arrival: None,
+            was_focused: true,
+            show_recent: false,
             loading: None,
             waiting: false,
             dialog: None,
@@ -83,13 +113,37 @@ impl App {
             screenshot: None,
             target,
         };
-        if let Some(path) = replay {
-            app.open(path, &cc.egui_ctx);
+        match replay {
+            Some(path) => app.open(path, Start::Playing, &cc.egui_ctx),
+            None => app.open_latest(Start::Paused, &cc.egui_ctx),
         }
         app
     }
 
-    pub fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
+    /// Opens the most recent play, now or when the plays have been read.
+    fn open_latest(&mut self, start: Start, ctx: &egui::Context) {
+        if !self.home.has_scores() {
+            self.wants_latest = Some(start);
+            self.waiting = true;
+            self.page = Page::Analyzer;
+            return;
+        }
+        self.wants_latest = None;
+        match self.home.scores().first().map(|s| s.replay.clone()) {
+            Some(path) if self.current.as_ref() != Some(&path) => self.open(path, start, ctx),
+            Some(_) => self.page = Page::Analyzer,
+            None => {
+                self.waiting = false;
+                self.page = Page::Home;
+            }
+        }
+    }
+
+    pub fn open(&mut self, path: PathBuf, start: Start, ctx: &egui::Context) {
+        self.current = Some(path.clone());
+        self.start = start;
+        self.wants_latest = None;
+        self.arrival = None;
         if let Some(viewer) = &self.viewer {
             viewer.clock.pause();
         }
@@ -102,16 +156,59 @@ impl App {
         self.toast = Some(Toast { text: text.into(), since: Instant::now(), is_error });
     }
 
+    /// Reacts to a play that was just made. It never replaces the one that is being watched.
+    fn arrive(&mut self, replay: PathBuf, name: String, reaction: Reaction, ctx: &egui::Context) {
+        if reaction == Reaction::Nothing || self.current.as_ref() == Some(&replay) {
+            return;
+        }
+        let start = if reaction == Reaction::Show { Start::AtLastMiss } else { Start::Paused };
+        let is_watching = self.viewer.as_ref().is_some_and(|v| v.clock.is_playing());
+        if ctx.input(|i| i.focused) || is_watching {
+            self.arrival = Some(Arrival { replay, name, start });
+            return;
+        }
+        self.open(replay, start, ctx);
+        if reaction == Reaction::Show {
+            raise(ctx);
+        }
+    }
+
+    fn set_scores(&mut self, scores: Vec<Score>, ctx: &egui::Context) {
+        let new = plays::added(self.home.scores(), &scores).first().map(|&s| s.clone());
+        self.home.set_scores(scores);
+        if let Some(start) = self.wants_latest {
+            self.open_latest(start, ctx);
+        } else if let Some(score) = new {
+            let reaction = if score.failed { self.settings.after_failing } else { self.settings.after_finishing };
+            self.arrive(score.replay, format!("{} [{}]", score.title, score.difficulty), reaction, ctx);
+        }
+    }
+
+    /// Returning to the window is a good moment to change to the play that was waiting.
+    fn follow_focus(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.focused);
+        if focused
+            && !self.was_focused
+            && let Some(arrival) = self.arrival.take()
+        {
+            self.open(arrival.replay, arrival.start, ctx);
+        }
+        self.was_focused = focused;
+    }
+
     fn receive(&mut self, ctx: &egui::Context) {
         let news: Vec<News> = self.library.news.try_iter().collect();
         for news in news {
             match news {
-                News::Scores(scores) => self.home.set_scores(scores),
+                News::Scores(scores) => self.set_scores(scores, ctx),
                 News::Problem(folder, text) => {
                     self.problems.insert(folder, text.clone());
                     self.notify(text, true);
                 }
-                News::Exported(path) if self.settings.open_exports => self.open(path, ctx),
+                News::Exported(path) if self.settings.open_exports => {
+                    let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    self.arrive(path, name, Reaction::Load, ctx);
+                }
                 News::Exported(_) => {}
             }
         }
@@ -121,7 +218,11 @@ impl App {
                 Loaded::Session(session) => {
                     let viewer = Viewer::new(*session, self.settings.effective_volume());
                     ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{} – rewind", viewer.session.title)));
-                    viewer.toggle();
+                    match self.start {
+                        Start::Playing => viewer.toggle(),
+                        Start::Paused => {}
+                        Start::AtLastMiss => viewer.jump_to_last_miss(),
+                    }
                     self.viewer = Some(viewer);
                     self.waiting = false;
                 }
@@ -141,6 +242,7 @@ impl App {
                 Loaded::Failed(text) => {
                     self.waiting = false;
                     if self.viewer.is_none() {
+                        self.current = None;
                         self.page = Page::Home;
                     }
                     self.notify(text, true);
@@ -151,7 +253,7 @@ impl App {
         if let Some(picked) = self.picked.as_ref().and_then(|p| p.try_recv().ok()) {
             self.picked = None;
             match picked {
-                Picked::Replay(path) => self.open(path, ctx),
+                Picked::Replay(path) => self.open(path, Start::Playing, ctx),
                 Picked::Folder(choose, path) => self.use_folder(choose, path),
             }
         }
@@ -228,7 +330,22 @@ impl App {
         }
         let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
         if let Some(path) = dropped {
-            self.open(path, ctx);
+            self.open(path, Start::Playing, ctx);
+        }
+        if self.dialog.is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
+            self.page = Page::Home;
+            self.home.search();
+        }
+        if self.page == Page::Analyzer && self.dialog.is_none() {
+            for (key, older) in [(Key::PageUp, false), (Key::PageDown, true)] {
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
+                    && let Some(current) = &self.current
+                    && let Some(next) = plays::neighbour(self.home.scores(), current, older)
+                {
+                    let path = next.replay.clone();
+                    self.open(path, Start::Playing, ctx);
+                }
+            }
         }
         let Some(viewer) = &mut self.viewer else { return };
         if self.page != Page::Analyzer || self.dialog.is_some() || ctx.egui_wants_keyboard_input() {
@@ -259,6 +376,7 @@ impl App {
                     _ if *repeat => {}
                     Key::Space => viewer.toggle(),
                     Key::F => viewer.hidden = !viewer.hidden,
+                    Key::L => self.show_recent = !self.show_recent,
                     Key::H => self.settings.show_panels = !self.settings.show_panels,
                     Key::R => viewer.set_ruleset(match viewer.session.ruleset {
                         Ruleset::Lazer => Ruleset::Stable,
@@ -278,7 +396,7 @@ impl App {
         painter.text(pos2(x, rect.top() + 28.0), Align2::CENTER_CENTER, icon::REWIND, icons(28.0), TEXT);
         painter.text(pos2(x, rect.top() + 48.0), Align2::CENTER_CENTER, "REWIND", medium(9.0), TEXT);
         painter.hline(x - 26.0..=x + 26.0, rect.top() + 64.0, egui::Stroke::new(1.0, Color32::from_rgb(64, 64, 64)));
-        let pages = [(Page::Home, icon::HOUSE, "Recent plays"), (Page::Analyzer, icon::MICROSCOPE, "Analyzer")];
+        let pages = [(Page::Home, icon::HOUSE, "Library"), (Page::Analyzer, icon::MICROSCOPE, "Analyzer")];
         for (n, (page, glyph, name)) in pages.into_iter().enumerate() {
             let at = Rect::from_center_size(pos2(x, rect.top() + 94.0 + n as f32 * 50.0), vec2(44.0, 44.0));
             let enabled = page == Page::Home || self.viewer.is_some() || self.waiting;
@@ -294,6 +412,15 @@ impl App {
                 self.page = page;
             }
         }
+        if self.page == Page::Analyzer {
+            let at = Rect::from_center_size(pos2(x, rect.top() + 194.0), vec2(44.0, 44.0));
+            let response = ui.interact(at, ui.scope_id().with("recent plays"), Sense::click());
+            let tint = if self.show_recent { PRIMARY } else { TEXT };
+            paint_icon_button(ui, at, &response, icon::LIST, 24.0, tint);
+            if response.on_hover_text("Recent plays (L)").clicked() {
+                self.show_recent = !self.show_recent;
+            }
+        }
         let at = Rect::from_center_size(pos2(x, rect.bottom() - 34.0), vec2(44.0, 44.0));
         let response = ui.interact(at, ui.scope_id().with("settings"), Sense::click());
         paint_icon_button(ui, at, &response, icon::GEAR, 24.0, SECONDARY);
@@ -305,12 +432,24 @@ impl App {
     fn content(&mut self, ui: &mut Ui, rect: Rect) {
         let ctx = ui.ctx().clone();
         if self.page == Page::Home {
-            match self.home.show(ui, rect, !self.library.clients.is_empty()) {
-                Some(home::Action::Open(path)) => self.open(path, &ctx),
+            match self.home.show(ui, rect, &self.settings.folders, self.dialog.is_none()) {
+                Some(home::Action::Open(path)) => self.open(path, Start::Playing, &ctx),
                 Some(home::Action::Browse) => self.pick(&ctx, None),
                 None => {}
             }
             return;
+        }
+        let area =
+            Rect::from_min_max(rect.min, pos2(rect.left() + recent::WIDTH, rect.bottom() - playbar::HEIGHT - PADDING));
+        let chosen = self.show_recent.then(|| {
+            // It is drawn later but gets the clicks first.
+            let layer =
+                egui::UiBuilder::new().layer_id(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("recent")));
+            let mut above = ui.new_child(layer.max_rect(area));
+            recent::show(&mut above, area, self.home.scores(), self.current.as_deref())
+        });
+        if let Some(path) = chosen.flatten() {
+            self.open(path, Start::Playing, &ctx);
         }
         if self.waiting {
             paper(ui.painter(), rect);
@@ -349,6 +488,39 @@ impl App {
         };
         if close {
             self.dialog = None;
+        }
+    }
+
+    /// Offers a new play without interrupting the one being watched.
+    fn show_arrival(&mut self, ctx: &egui::Context) {
+        let Some(arrival) = &self.arrival else { return };
+        let mut answer = None;
+        let place = egui::Area::new(egui::Id::unique("arrival"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_TOP, vec2(SIDEBAR * 0.5, 28.0));
+        place.show(ctx, |ui| {
+            let fill = Color32::from_rgb(50, 50, 50);
+            egui::Frame::new().fill(fill).corner_radius(RADIUS).inner_margin(egui::Margin::symmetric(16, 8)).show(
+                ui,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("New play").font(medium(14.0)).color(PRIMARY));
+                        ui.label(&arrival.name);
+                        if button(ui, icon::PLAY, "Open").clicked() {
+                            answer = Some(true);
+                        }
+                        if close_button(ui, 14.0, "Keep watching this one").clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                },
+            );
+        });
+        if let Some(open) = answer
+            && let Some(arrival) = self.arrival.take()
+            && open
+        {
+            self.open(arrival.replay, arrival.start, ctx);
         }
     }
 
@@ -409,6 +581,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.receive(&ctx);
+        self.follow_focus(&ctx);
         self.shortcuts(&ctx);
         let screen = ctx.content_rect();
         ui.painter().rect_filled(screen, 0, BACKGROUND);
@@ -416,9 +589,16 @@ impl eframe::App for App {
         let content = Rect::from_min_max(pos2(screen.left() + SIDEBAR, screen.top()), screen.max).shrink(PADDING);
         self.content(ui, content);
         self.dialogs(&ctx);
+        self.show_arrival(&ctx);
         self.show_toast(&ctx);
         self.apply_settings(&ctx);
     }
+}
+
+/// Brings the window to the front, as far as the system allows it.
+fn raise(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
 }
 
 fn save_screenshot(image: &egui::ColorImage) -> Result<PathBuf, String> {
@@ -515,5 +695,13 @@ mod tests {
         settle(&mut harness, |app| app.home.has_scores());
         std::thread::sleep(Duration::from_millis(1500));
         shot(&mut harness, "home.png");
+        let first = harness.state().home.scores()[0].clone();
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        app.page = Page::Analyzer;
+        app.show_recent = true;
+        app.arrive(first.replay, format!("{} [{}]", first.title, first.difficulty), Reaction::Load, &ctx);
+        assert!(app.arrival.is_some(), "it does not replace what is being watched");
+        shot(&mut harness, "recent.png");
     }
 }

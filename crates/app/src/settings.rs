@@ -2,6 +2,17 @@ use rewind_library::Folder;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// What to do when a new play appears while the user is not looking at another one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reaction {
+    /// Load it and bring the window to the front.
+    Show,
+    /// Load it without taking the focus.
+    Load,
+    Nothing,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -15,6 +26,10 @@ pub struct Settings {
     pub show_panels: bool,
     /// Open replays as soon as they are exported from osu!.
     pub open_exports: bool,
+    /// When the player saves the replay of a failed play.
+    pub after_failing: Reaction,
+    /// When a play reaches the end of the map.
+    pub after_finishing: Reaction,
     /// Misses, slider breaks, 50s and 100s on the timeline.
     pub shown_events: [bool; 4],
     /// Where to look for plays and beatmaps, in order of preference.
@@ -34,6 +49,8 @@ impl Default for Settings {
             show_border: true,
             show_panels: true,
             open_exports: true,
+            after_failing: Reaction::Show,
+            after_finishing: Reaction::Load,
             shown_events: [true, true, true, false],
             folders: Vec::new(),
             ignored_folders: Vec::new(),

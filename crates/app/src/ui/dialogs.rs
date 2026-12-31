@@ -1,7 +1,7 @@
 //! Settings and help.
 
 use super::theme::*;
-use crate::settings::Settings;
+use crate::settings::{Reaction, Settings};
 use egui::{Align, Color32, Layout, Ui};
 use rewind_core::sim::Ruleset;
 use rewind_library::ClientKind;
@@ -46,6 +46,19 @@ fn percent(ui: &mut Ui, value: &mut f32) {
     );
 }
 
+fn reaction(ui: &mut Ui, value: &mut Reaction) {
+    let choices = [
+        (Reaction::Nothing, "nothing", "Do nothing"),
+        (Reaction::Load, "load it", "Have it ready without taking the focus"),
+        (Reaction::Show, "show it", "Bring the window to the front, at the last miss"),
+    ];
+    for (choice, name, tip) in choices {
+        if chip(ui, name, PRIMARY, *value == choice).on_hover_text(tip).clicked() {
+            *value = choice;
+        }
+    }
+}
+
 /// What the user wants to choose a folder for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choose {
@@ -76,6 +89,8 @@ pub fn settings(
                 ui.add(egui::Slider::new(&mut settings.audio_offset, -150..=150).suffix(" ms"));
             });
             section(ui, "PLAYS");
+            line(ui, "After saving a failed play", |ui| reaction(ui, &mut settings.after_failing));
+            line(ui, "After finishing a map", |ui| reaction(ui, &mut settings.after_finishing));
             line(ui, "Open replays when they are exported", |ui| _ = switch(ui, &mut settings.open_exports));
             section(ui, "OSU! FOLDERS");
             choose = folders(ui, settings, problems);
@@ -126,7 +141,7 @@ fn folders(ui: &mut Ui, settings: &mut Settings, problems: &HashMap<usize, Strin
 }
 
 pub fn help(ctx: &egui::Context) -> bool {
-    const SHORTCUTS: [(&str, &str); 13] = [
+    const SHORTCUTS: [(&str, &str); 16] = [
         ("Space", "Play or pause"),
         ("Q  /  E", "Previous or next event on the timeline"),
         ("A  /  D,  ←  /  →", "One frame back or forward"),
@@ -139,6 +154,9 @@ pub fn help(ctx: &egui::Context) -> bool {
         ("H", "Analysis panels"),
         ("R", "Rules of stable or lazer"),
         ("M", "Mute"),
+        ("L", "Recent plays"),
+        ("Page Up  /  Page Down", "Newer or older play"),
+        ("Ctrl + F", "Search in the library"),
         ("Ctrl + O", "Open a replay"),
     ];
     dialog(ctx, "Shortcuts", 430.0, |ui| {
