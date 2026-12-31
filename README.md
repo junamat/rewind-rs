@@ -64,7 +64,7 @@ hl.bind("SUPER + R", hl.dsp.exec_cmd("rewind-rs --latest"))
 | `Q` / `E` | Previous or next miss |
 | `A` / `D`, `←` / `→` | One frame back or forward (`Ctrl`: 1 ms, `Shift`: 1 s) |
 | `W` / `S`, `↑` / `↓` | Faster or slower |
-| Wheel | Move through the replay (`Alt`: zoom the key overlay) |
+| Wheel | Move through the replay (`Ctrl`: speed, `Alt`: volume, `Shift`: zoom the key overlay) |
 | `R` | Switch between the rules of stable and lazer |
 | `F` / `H` / `M` | Hidden / side panel / mute |
 | `Esc` | Library (also at the top left), or clear its search |

@@ -4,6 +4,7 @@ use crate::audio::Output;
 use crate::clock::Clock;
 use crate::render::shapes::Picture;
 use crate::session::{EventKind, Session};
+use crate::ui::analyzer::Wheel;
 use rewind_core::replay::Buttons;
 use rewind_core::sim::Ruleset;
 use std::sync::Arc;
@@ -41,8 +42,7 @@ pub struct Viewer {
     pub keys: Vec<Key>,
     /// Real milliseconds at each side of the key overlay.
     pub key_window: f64,
-    /// The latest scroll came from a wheel, not from a touchpad.
-    pub scrolls_by_lines: bool,
+    pub wheel: Wheel,
 }
 
 impl Viewer {
@@ -60,7 +60,7 @@ impl Viewer {
             picture: None,
             start,
             key_window: 590.0,
-            scrolls_by_lines: false,
+            wheel: Wheel::default(),
         }
     }
 
@@ -80,12 +80,23 @@ impl Viewer {
         self.clock.seek((self.clock.now() + milliseconds).max(self.start.min(0.0)));
     }
 
+    /// The speeds of the menu, with that of the play.
+    pub fn speeds(&self) -> Vec<f64> {
+        speeds_with(self.session.replay.mods.rate())
+    }
+
+    /// Reaches any speed, unlike `step_speed`.
+    pub fn turn_speed(&self, steps: f32) {
+        self.clock.set_speed((self.clock.state().speed + 0.05 * steps as f64).clamp(0.25, 4.0));
+    }
+
     pub fn step_speed(&self, direction: i32) {
         let speed = self.clock.state().speed;
+        let speeds = self.speeds();
         let next = if direction > 0 {
-            super::ui::playbar::SPEEDS.into_iter().find(|s| *s > speed + 1e-3)
+            speeds.into_iter().find(|s| *s > speed + 1e-3)
         } else {
-            super::ui::playbar::SPEEDS.into_iter().rev().find(|s| *s < speed - 1e-3)
+            speeds.into_iter().rev().find(|s| *s < speed - 1e-3)
         };
         if let Some(next) = next {
             self.clock.set_speed(next);
@@ -125,6 +136,15 @@ impl Viewer {
     }
 }
 
+fn speeds_with(own: f64) -> Vec<f64> {
+    let mut speeds = vec![0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0];
+    if speeds.iter().all(|s| (s - own).abs() > 1e-3) {
+        speeds.push(own);
+        speeds.sort_by(f64::total_cmp);
+    }
+    speeds
+}
+
 fn keys(session: &Session) -> Vec<Key> {
     let all = [(true, Buttons::K1), (false, Buttons::K2), (true, Buttons::M1), (false, Buttons::M2)];
     all.into_iter()
@@ -142,4 +162,15 @@ fn keys(session: &Session) -> Vec<Key> {
         })
         .filter(|k| !k.presses.is_empty())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_menu_has_the_speed_of_the_play_once_and_in_order() {
+        assert_eq!(speeds_with(1.5), [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0]);
+        assert_eq!(speeds_with(1.23), [0.25, 0.5, 0.75, 1.0, 1.23, 1.5, 2.0, 4.0]);
+    }
 }

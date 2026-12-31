@@ -7,7 +7,7 @@ use crate::render::playfield::{self, Options, View};
 use crate::render::shapes::Scene;
 use crate::settings::Settings;
 use crate::viewer::Viewer;
-use egui::{Pos2, Rect, Sense, Ui, pos2, vec2};
+use egui::{MouseWheelUnit, Pos2, Rect, Sense, Ui, pos2, vec2};
 use egui_wgpu::wgpu::TextureFormat;
 use rewind_core::analysis::Detail;
 use rewind_core::math::Vec2;
@@ -23,9 +23,9 @@ pub fn show(
     // Narrow windows need the room for the playfield.
     let side = hud::PANEL_WIDTH * slide(ui.ctx(), "side", settings.show_panels && rect.width() > 960.0);
     let stage = Rect::from_min_max(rect.min, pos2(rect.right() - side, bar.top()));
-    if stage.is_positive() {
-        show_stage(ui, stage, viewer, settings, target);
-    }
+    let over_stage = stage.is_positive() && show_stage(ui, stage, viewer, settings, target);
+    let over_bar = ui.rect_contains_pointer(bar);
+    wheel(ui, viewer, settings, over_stage, over_bar);
     if side > 0.0 {
         let size = vec2(hud::PANEL_WIDTH, bar.top() - rect.top());
         hud::panel(ui, Rect::from_min_size(stage.right_top(), size), viewer);
@@ -33,10 +33,11 @@ pub fn show(
     playbar::show(ui, bar, viewer, settings)
 }
 
-/// What each step of the wheel counts for in the replay, compared with `WHEEL_STEP`.
+/// What each step of the wheel counts for in a play, compared with `WHEEL_STEP`.
 const REPLAY_STEP: f32 = 40.0;
 
-fn show_stage(ui: &mut Ui, stage: Rect, viewer: &mut Viewer, settings: &Settings, target: TextureFormat) {
+/// Returns whether the pointer is over it, and not over something on top.
+fn show_stage(ui: &mut Ui, stage: Rect, viewer: &mut Viewer, settings: &Settings, target: TextureFormat) -> bool {
     let ppp = ui.ctx().pixels_per_point();
     let response = ui.interact(stage, ui.scope_id().with("stage"), Sense::click());
     if response.clicked() {
@@ -82,34 +83,81 @@ fn show_stage(ui: &mut Ui, stage: Rect, viewer: &mut Viewer, settings: &Settings
     }
     let on_lanes = hud::lanes(ui, lanes, viewer);
 
+    response.hovered() || on_lanes.hovered()
+}
+
+/// What the wheel changes in a play.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Turns {
+    #[default]
+    Time,
+    Keys,
+    Speed,
+    Volume,
+}
+
+#[derive(Default)]
+pub struct Wheel {
+    turns: Turns,
+    /// The latest scroll came from a wheel, not from a touchpad.
+    by_lines: bool,
+    /// What a touchpad has moved since the last whole step.
+    rest: f32,
+    /// The volume is shown for a while after changing it.
+    pub shows_volume_until: f64,
+}
+
+/// Speed and volume go in whole steps, while the time and the zoom of the keys follow the smooth movement.
+fn wheel(ui: &Ui, viewer: &mut Viewer, settings: &mut Settings, over_stage: bool, over_bar: bool) {
+    let (events, smooth, now) = ui.input(|i| {
+        let scroll = |event: &egui::Event| match event {
+            egui::Event::MouseWheel { unit, delta, modifiers, .. } => Some((*unit, delta.y, *modifiers)),
+            _ => None,
+        };
+        (i.events.iter().filter_map(scroll).collect::<Vec<_>>(), i.smooth_scroll_delta(), i.time)
+    });
     // Even if the pointer is elsewhere, because the movement goes on for some frames after the event.
-    viewer.scrolls_by_lines = ui.input(|i| last_scroll_is_by_lines(&i.events)).unwrap_or(viewer.scrolls_by_lines);
-
-    if response.hovered() || on_lanes.hovered() {
-        wheel(ui, viewer);
+    for (unit, delta, modifiers) in events {
+        let turns = match modifiers {
+            m if m.command => Turns::Speed,
+            m if m.alt => Turns::Volume,
+            m if m.shift => Turns::Keys,
+            _ => Turns::Time,
+        };
+        let wheel = &mut viewer.wheel;
+        if turns != wheel.turns || delta * wheel.rest < 0.0 {
+            wheel.rest = 0.0;
+        }
+        wheel.turns = turns;
+        wheel.by_lines = unit == MouseWheelUnit::Line;
+        if !(over_stage || over_bar) {
+            continue;
+        }
+        wheel.rest += if unit == MouseWheelUnit::Point { delta / REPLAY_STEP } else { delta };
+        let steps = wheel.rest.trunc();
+        wheel.rest -= steps;
+        match turns {
+            Turns::Speed if steps != 0.0 => viewer.turn_speed(steps),
+            Turns::Volume if steps != 0.0 => {
+                settings.turn_volume(steps);
+                wheel.shows_volume_until = now + 1.0;
+            }
+            _ => {}
+        }
     }
-}
 
-/// Whether the latest scroll comes from a wheel, which counts steps instead of a distance.
-fn last_scroll_is_by_lines(events: &[egui::Event]) -> Option<bool> {
-    events.iter().rev().find_map(|event| match event {
-        egui::Event::MouseWheel { unit, .. } => Some(*unit == egui::MouseWheelUnit::Line),
-        _ => None,
-    })
-}
-
-/// The wheel moves through the replay, or zooms the keys while Alt is held.
-fn wheel(ui: &Ui, viewer: &mut Viewer) {
-    let (scroll, alt) = ui.input(|i| (i.smooth_scroll_delta().y, i.modifiers.alt));
-    if scroll == 0.0 {
-        return;
-    }
     // Lists move faster with a wheel, but the replay does not. Touchpads give an exact distance.
-    let scroll = if viewer.scrolls_by_lines { scroll * REPLAY_STEP / WHEEL_STEP } else { scroll };
-    if alt {
-        viewer.key_window = (viewer.key_window * (1.0 - scroll as f64 * 0.004)).clamp(100.0, 2000.0);
-    } else {
-        viewer.clock.pause();
-        viewer.nudge(-scroll as f64 * 1.2 * viewer.session.rules.rate);
+    let smooth = if viewer.wheel.by_lines { smooth * REPLAY_STEP / WHEEL_STEP } else { smooth };
+    match viewer.wheel.turns {
+        Turns::Time if over_stage && smooth.y != 0.0 => {
+            viewer.clock.pause();
+            viewer.nudge(-smooth.y as f64 * 1.2 * viewer.session.rules.rate);
+        }
+        // Shift makes it horizontal.
+        Turns::Keys if over_stage || over_bar => {
+            let zoom = 1.0 - (smooth.x + smooth.y) as f64 * 0.004;
+            viewer.key_window = (viewer.key_window * zoom).clamp(100.0, 2000.0);
+        }
+        _ => {}
     }
 }

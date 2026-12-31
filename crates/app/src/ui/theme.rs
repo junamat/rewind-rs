@@ -210,14 +210,25 @@ pub fn menu(
     close: PopupCloseBehavior,
     contents: impl FnOnce(&mut Ui),
 ) {
+    show_menu(Popup::menu(button).close_behavior(close), button, align, width, contents);
+}
+
+/// The same menu while nobody has opened it, only to look at it.
+pub fn menu_peek(button: &Response, align: RectAlign, width: f32, contents: impl FnOnce(&mut Ui)) {
+    // Not a menu for egui, or it would take the arrow keys. With its own id, or a click would close the real one.
+    let id = button.id.with("peek");
+    let popup = Popup::menu(button).id(id).kind(egui::PopupKind::Popup).open(true).interactable(false);
+    show_menu(popup, button, align, width, contents);
+}
+
+fn show_menu(popup: Popup, button: &Response, align: RectAlign, width: f32, contents: impl FnOnce(&mut Ui)) {
     let screen = button.ctx.content_rect();
     let room = (button.rect.top() - screen.top()).max(screen.bottom() - button.rect.bottom());
-    Popup::menu(button)
+    popup
         .align(align)
         .align_alternatives(&[])
         .gap(0.0)
         .frame(Frame::new().fill(RAISED).inner_margin(Margin::symmetric(0, 8)))
-        .close_behavior(close)
         .show(|ui| {
             ui.set_width(width);
             ui.set_max_height(room - 16.0);

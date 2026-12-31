@@ -252,7 +252,7 @@ fn short(path: &Path) -> String {
 }
 
 pub fn help(ctx: &egui::Context) -> bool {
-    const SHORTCUTS: [(&str, &str); 17] = [
+    const SHORTCUTS: [(&str, &str); 19] = [
         ("Space", "Play or pause"),
         ("Q  /  E", "Previous or next miss"),
         ("A  /  D,  Left  /  Right", "One frame back or forward"),
@@ -260,7 +260,9 @@ pub fn help(ctx: &egui::Context) -> bool {
         ("Shift + Left  /  Right", "1 second back or forward"),
         ("W  /  S,  Up  /  Down", "Faster or slower"),
         ("Wheel", "Move through the replay"),
-        ("Alt + wheel", "Zoom the keys"),
+        ("Shift + wheel", "Zoom the keys"),
+        ("Ctrl + wheel", "Speed"),
+        ("Alt + wheel", "Volume"),
         ("F", "Hidden"),
         ("H", "Side panel"),
         ("R", "Rules of stable or lazer"),

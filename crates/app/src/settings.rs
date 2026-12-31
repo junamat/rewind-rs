@@ -158,6 +158,14 @@ impl Settings {
         true
     }
 
+    /// Changes the volume by steps of 5 %.
+    pub fn turn_volume(&mut self, steps: f32) {
+        self.volume = ((self.volume * 100.0 + 5.0 * steps).round() / 100.0).clamp(0.0, 1.0);
+        if steps > 0.0 {
+            self.muted = false;
+        }
+    }
+
     pub fn effective_volume(&self) -> f32 {
         if self.muted { 0.0 } else { self.volume }
     }
@@ -167,6 +175,19 @@ impl Settings {
 mod tests {
     use super::*;
     use rewind_library::ClientKind;
+
+    #[test]
+    fn the_wheel_changes_the_volume_by_steps() {
+        let mut settings = Settings { volume: 0.72, muted: true, ..Default::default() };
+        settings.turn_volume(-1.0);
+        assert_eq!((settings.volume, settings.muted), (0.67, true));
+        settings.turn_volume(2.0);
+        assert_eq!((settings.volume, settings.muted), (0.77, false));
+        settings.turn_volume(9.0);
+        assert_eq!(settings.volume, 1.0);
+        settings.turn_volume(-20.0);
+        assert_eq!(settings.volume, 0.0);
+    }
 
     #[test]
     fn found_folders_come_back_only_if_the_user_did_not_remove_them() {

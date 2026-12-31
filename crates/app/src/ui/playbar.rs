@@ -7,14 +7,13 @@ use crate::session::EventKind;
 use crate::settings::Settings;
 use crate::viewer::Viewer;
 use egui::{
-    Align2, Color32, CursorIcon, PopupCloseBehavior, Pos2, Rect, RectAlign, Sense, Shape, Stroke, StrokeKind, Ui, pos2,
-    vec2,
+    Align2, Color32, CursorIcon, Popup, PopupCloseBehavior, Pos2, Rect, RectAlign, Sense, Shape, Stroke, StrokeKind,
+    Ui, pos2, vec2,
 };
 
 pub const HEIGHT: f32 = 92.0;
 /// Where the controls are centred.
 const MIDDLE: f32 = 48.0;
-pub const SPEEDS: [f64; 7] = [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0];
 
 fn event_colour(kind: EventKind) -> Color32 {
     match kind {
@@ -69,7 +68,11 @@ pub fn show(ui: &mut Ui, rect: Rect, viewer: &mut Viewer, settings: &mut Setting
     let tall = |x: f32, width: f32| Rect::from_x_y_ranges(right - x - width..=right - x, rect.y_range());
     marks_menu(ui, tall(128.0, 44.0), viewer, settings);
     speed_menu(ui, tall(80.0, 48.0), viewer);
-    volume_menu(ui, tall(42.0, 36.0), settings);
+    let left = viewer.wheel.shows_volume_until - ui.input(|i| i.time);
+    if left > 0.0 {
+        ui.ctx().request_repaint_after_secs(left as f32);
+    }
+    volume_menu(ui, tall(42.0, 36.0), settings, left > 0.0);
     more_menu(ui, tall(0.0, 42.0), settings)
 }
 
@@ -253,7 +256,7 @@ fn speed_menu(ui: &mut Ui, rect: Rect, viewer: &mut Viewer) {
     ui.painter().text(end, Align2::RIGHT_CENTER, speed_label(current), medium(16.0), TEXT);
     let button = button.on_hover_text("Speed (Up and Down)");
     menu(&button, RectAlign::TOP, 130.0, PopupCloseBehavior::CloseOnClick, |ui| {
-        for speed in SPEEDS {
+        for speed in viewer.speeds() {
             let note = match speed {
                 0.75 => "HT",
                 1.5 => "DT",
@@ -266,18 +269,24 @@ fn speed_menu(ui: &mut Ui, rect: Rect, viewer: &mut Viewer) {
     });
 }
 
-fn volume_menu(ui: &mut Ui, rect: Rect, settings: &mut Settings) {
+/// `just_changed` with the wheel, so it is shown for a moment even if nobody opened it.
+fn volume_menu(ui: &mut Ui, rect: Rect, settings: &mut Settings, just_changed: bool) {
     let glyph = match settings.effective_volume() {
         v if v <= 0.0 => icon::SPEAKER_X,
         v if v < 0.5 => icon::SPEAKER_LOW,
         _ => icon::SPEAKER_HIGH,
     };
+    // Never over another menu.
+    let peeks = just_changed && !Popup::is_any_open(ui.ctx());
+    if peeks {
+        ui.painter().rect_filled(rect, 0, RAISED);
+    }
     let button = menu_button(ui, rect, "volume");
     // The font leaves more room above its icons than below.
     let middle = pos2(rect.center().x, rect.top() + MIDDLE - 2.0);
     ui.painter().text(middle, Align2::CENTER_CENTER, glyph, icons(24.0), TEXT);
     let button = button.on_hover_text("Volume (M to mute)");
-    menu(&button, RectAlign::TOP, 280.0, PopupCloseBehavior::CloseOnClickOutside, |ui| {
+    let contents = |ui: &mut Ui| {
         ui.horizontal(|ui| {
             ui.add_space(12.0);
             if icon_button(ui, glyph, 20.0, TEXT, "Mute").clicked() {
@@ -291,7 +300,12 @@ fn volume_menu(ui: &mut Ui, rect: Rect, settings: &mut Settings) {
             let text = format!("{:.0}%", settings.volume * 100.0);
             ui.painter().text(value.right_center(), Align2::RIGHT_CENTER, text, medium(15.0), TEXT);
         });
-    });
+    };
+    if peeks && !button.clicked() {
+        menu_peek(&button, RectAlign::TOP, 280.0, contents);
+    } else {
+        menu(&button, RectAlign::TOP, 280.0, PopupCloseBehavior::CloseOnClickOutside, contents);
+    }
 }
 
 fn more_menu(ui: &mut Ui, rect: Rect, settings: &mut Settings) -> Option<Action> {

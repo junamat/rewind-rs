@@ -1001,15 +1001,98 @@ mod tests {
             let moved = (time(&harness) - before) / rate;
             assert!((moved - expected).abs() < 0.1, "the replay moves {moved} instead of {expected}");
         }
-        let window = |harness: &Harness<App>| harness.state().viewer.as_ref().unwrap().key_window;
-        let before = window(&harness);
-        harness.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
-        notch(&mut harness, pos2(650.0, 400.0), line, 1.0);
-        harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-        harness.step();
-        let zoomed = window(&harness) / before;
-        assert!((0.84..0.87).contains(&zoomed), "one step leaves {zoomed} of the keys");
-        harness.state_mut().viewer.as_mut().unwrap().key_window = before;
+        // With a key held, it changes something else.
+        let turn =
+            |harness: &mut Harness<App>, place: egui::Pos2, modifiers, (unit, delta): (_, f32), frames: usize| {
+                harness.hover_at(place);
+                harness.step();
+                harness.input_mut().events.extend([
+                    egui::Event::ModifiersChanged(modifiers),
+                    egui::Event::MouseWheel {
+                        unit,
+                        delta: vec2(0.0, delta),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers,
+                    },
+                ]);
+                harness.step();
+                // The key is released while the movement still goes on.
+                harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+                for _ in 0..frames {
+                    harness.step();
+                }
+            };
+        let state = |harness: &Harness<App>| {
+            let viewer = harness.state().viewer.as_ref().unwrap();
+            (viewer.key_window, viewer.clock.state().speed, harness.state().settings.volume)
+        };
+        let (stage, keys, bar) = (pos2(650.0, 400.0), pos2(650.0, 30.0), pos2(500.0, 860.0));
+        let (ctrl, shift, alt) =
+            (egui::Modifiers::CTRL | egui::Modifiers::COMMAND, egui::Modifiers::SHIFT, egui::Modifiers::ALT);
+        let original = harness.state().settings.volume;
+        harness.state_mut().settings.volume = 0.5;
+        let is_playing = |harness: &Harness<App>| harness.state().viewer.as_ref().unwrap().clock.is_playing();
+        harness.state().viewer.as_ref().unwrap().clock.set_speed(1.23);
+        harness.state().viewer.as_ref().unwrap().toggle();
+        for place in [stage, keys, bar] {
+            let before = state(&harness);
+            turn(&mut harness, place, shift, (line, 1.0), 40);
+            let zoomed = state(&harness).0 / before.0;
+            assert!((0.84..0.87).contains(&zoomed), "one step leaves {zoomed} of the keys");
+            turn(&mut harness, place, ctrl, (line, 1.0), 40);
+            assert!((state(&harness).1 - 1.28).abs() < 1e-6);
+            turn(&mut harness, place, ctrl, (line, -1.0), 40);
+            assert!((state(&harness).1 - 1.23).abs() < 1e-6);
+            turn(&mut harness, place, alt, (line, -2.0), 40);
+            assert_eq!(state(&harness).2, 0.4);
+            // A touchpad needs some distance for each step.
+            for expected in [0.4, 0.45, 0.45, 0.5] {
+                turn(&mut harness, place, alt, (point, 20.0), 40);
+                assert_eq!(state(&harness).2, expected);
+            }
+            let after = state(&harness);
+            assert!((after.1, after.2) == (before.1, before.2), "{after:?} instead of {before:?}");
+            harness.state_mut().viewer.as_mut().unwrap().key_window = before.0;
+        }
+        assert!(is_playing(&harness), "only the wheel alone pauses");
+        turn(&mut harness, stage, ctrl, (line, 100.0), 1);
+        assert_eq!(state(&harness).1, 4.0);
+        turn(&mut harness, stage, ctrl, (line, -100.0), 1);
+        assert_eq!(state(&harness).1, 0.25);
+        harness.state().viewer.as_ref().unwrap().clock.set_speed(1.23);
+        // Neither over the panel at the right nor over an open one.
+        let before = state(&harness);
+        for modifiers in [ctrl, shift, alt] {
+            turn(&mut harness, pos2(1500.0, 500.0), modifiers, (line, 1.0), 40);
+        }
+        harness.state_mut().panel = Some(Panel::Settings);
+        (0..60).for_each(|_| harness.step());
+        for modifiers in [ctrl, shift, alt] {
+            turn(&mut harness, pos2(300.0, 500.0), modifiers, (line, 1.0), 40);
+        }
+        harness.state_mut().panel = None;
+        (0..60).for_each(|_| harness.step());
+        assert_eq!(state(&harness), before);
+        turn(&mut harness, stage, alt, (line, 1.0), 4);
+        harness.render().unwrap().save(folder.join("wheel-volume.png")).unwrap();
+        (0..80).for_each(|_| harness.step());
+        harness.render().unwrap().save(folder.join("wheel-after.png")).unwrap();
+        // The button still opens the menu, right after showing it.
+        turn(&mut harness, stage, alt, (line, 1.0), 4);
+        press(&mut harness, pos2(1540.0, 856.0));
+        (0..80).for_each(|_| harness.step());
+        assert!(egui::Popup::is_any_open(&harness.ctx));
+        harness.render().unwrap().save(folder.join("wheel-opened.png")).unwrap();
+        press(&mut harness, stage);
+        press(&mut harness, pos2(1496.0, 856.0));
+        turn(&mut harness, stage, alt, (line, 1.0), 4);
+        harness.render().unwrap().save(folder.join("wheel-speed.png")).unwrap();
+        press(&mut harness, stage);
+        harness.state_mut().settings.volume = original;
+        let viewer = harness.state().viewer.as_ref().unwrap();
+        viewer.clock.set_speed(rate);
+        viewer.clock.pause();
         harness.state_mut().page = Page::Home;
         harness.step();
         // What is typed goes to the search, from the first letter.
