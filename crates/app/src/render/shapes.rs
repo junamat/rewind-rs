@@ -28,7 +28,7 @@ pub struct Shape {
     center: [f32; 2],
     half: [f32; 2],
     direction: [f32; 2],
-    style: [f32; 2],
+    kind: f32,
     color: Rgba,
     color2: Rgba,
     params: [f32; 4],
@@ -36,7 +36,7 @@ pub struct Shape {
 
 impl Shape {
     pub const LAYOUT: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
-        0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32x2, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4
+        0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4
     ];
 
     fn new(kind: f32, center: Vec2, half: [f32; 2], color: Rgba, params: [f32; 4]) -> Shape {
@@ -44,7 +44,7 @@ impl Shape {
             center: [center.x, center.y],
             half,
             direction: [1.0, 0.0],
-            style: [kind, 0.0],
+            kind,
             color,
             color2: color,
             params,
@@ -94,9 +94,9 @@ impl Shape {
         Shape::new(7.0, center, [half[0] + 1.0, half[1] + 1.0], color, [half[0], half[1], 0.0, 0.0])
     }
 
-    pub fn additive(mut self) -> Shape {
-        self.style[1] = 1.0;
-        self
+    /// A whole note. Its rings are a single shape, so none shows through another while it fades.
+    pub fn note(center: Vec2, radius: f32, color: Rgba) -> Shape {
+        Shape::round(8.0, center, radius, color, [radius, 0.0, 0.0, 0.0])
     }
 }
 

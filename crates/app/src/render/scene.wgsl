@@ -33,13 +33,13 @@ const CROSS = 4;
 const ARROW = 5;
 const GLYPH = 6;
 const BOX = 7;
+const NOTE = 8;
 
 struct Shape {
     @location(0) center: vec2f,
     @location(1) half: vec2f,
     @location(2) direction: vec2f,
-    // Kind of shape, and how additive its blending is.
-    @location(3) style: vec2f,
+    @location(3) kind: f32,
     @location(4) color: vec4f,
     @location(5) color2: vec4f,
     @location(6) params: vec4f,
@@ -49,7 +49,7 @@ struct ShapeOut {
     @builtin(position) position: vec4f,
     @location(0) local: vec2f,
     @location(1) @interpolate(flat) half: vec2f,
-    @location(2) @interpolate(flat) style: vec2f,
+    @location(2) @interpolate(flat) kind: f32,
     @location(3) @interpolate(flat) color: vec4f,
     @location(4) @interpolate(flat) color2: vec4f,
     @location(5) @interpolate(flat) params: vec4f,
@@ -64,7 +64,7 @@ fn shape_vertex(@builtin(vertex_index) index: u32, shape: Shape) -> ShapeOut {
     out.position = to_clip(shape.center + turned);
     out.local = local;
     out.half = shape.half;
-    out.style = shape.style;
+    out.kind = shape.kind;
     out.color = shape.color;
     out.color2 = shape.color2;
     out.params = shape.params;
@@ -91,7 +91,7 @@ fn shape_fragment(in: ShapeOut) -> @location(0) vec4f {
     // Sampled outside of the switch because the derivatives have to be uniform.
     let uv = mix(a.xy, a.zw, p / in.half * 0.5 + 0.5);
     let glyph = textureSample(image, image_sampler, uv).r;
-    switch i32(in.style.x) {
+    switch i32(in.kind) {
         case DISC: {
             coverage = cover(length(p) - a.x);
         }
@@ -121,6 +121,16 @@ fn shape_fragment(in: ShapeOut) -> @location(0) vec4f {
         case GLYPH: {
             coverage = glyph;
         }
+        case NOTE: {
+            // White edge, dark gap, coloured ring and dark middle.
+            let d = length(p);
+            let dark = in.color.rgb * 0.2;
+            var tone = mix(vec3f(1.0), dark, cover(d - a.x * 0.927));
+            tone = mix(tone, in.color.rgb, cover(d - a.x * 0.854));
+            tone = mix(tone, dark, cover(d - a.x * 0.634));
+            color = vec4f(tone, in.color.a);
+            coverage = cover(d - a.x);
+        }
         default: {
             let q = abs(p) - a.xy + a.z;
             let d = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - a.z;
@@ -128,7 +138,7 @@ fn shape_fragment(in: ShapeOut) -> @location(0) vec4f {
         }
     }
     let alpha = color.a * coverage;
-    return vec4f(color.rgb * alpha, alpha * (1.0 - in.style.y));
+    return vec4f(color.rgb * alpha, alpha);
 }
 
 // ---- Slider bodies ----

@@ -151,7 +151,7 @@ impl Painter<'_> {
         scene.add(Shape::disc(center, self.radius, alpha(colour, 0.16 * opacity)));
         let width = self.unit(3.0);
         scene.add(Shape::ring(center, self.radius - width * 0.5, width, alpha(colour, opacity)));
-        self.number(scene, center, object.combo_number, 0.5 * opacity);
+        self.number(scene, center, self.radius, object.combo_number, 0.5 * opacity);
     }
 
     fn object(&self, scene: &mut Scene, i: usize) {
@@ -190,7 +190,7 @@ impl Painter<'_> {
         }
         let map = &self.session.map;
         let hidden = self.hidden_fade(object, object.time - map.preempt * 0.3);
-        let (mut opacity, mut scale, mut flash) = (self.appearance(object) * hidden, 1.0, 0.0);
+        let (mut opacity, mut scale) = (self.appearance(object) * hidden, 1.0);
         let mut colour = self.colour(i);
         if let Some((judged, hit)) = self.session.fates[i].head
             && self.time >= judged
@@ -198,8 +198,7 @@ impl Painter<'_> {
             let t = progress(self.time, judged, if hit { HIT_FADE } else { MISS_FADE } * self.rate);
             opacity *= 1.0 - t;
             if hit {
-                scale += 0.35 * ease_out(t);
-                flash = 1.0 - t;
+                scale += 0.2 * ease_out(t);
             } else {
                 colour = blend(colour, rgb(MISS), 0.7);
             }
@@ -208,25 +207,13 @@ impl Painter<'_> {
             return;
         }
         let center = self.view.at(object.pos);
-        self.circle_piece(scene, center, self.radius * scale, colour, opacity, flash);
-        if flash == 0.0 {
-            self.number(scene, center, object.combo_number, opacity);
-        }
+        let radius = self.radius * scale;
+        scene.add(Shape::note(center, radius, alpha(colour, opacity)));
+        self.number(scene, center, radius, object.combo_number, opacity);
     }
 
-    fn circle_piece(&self, scene: &mut Scene, center: Vec2, radius: f32, colour: [f32; 3], opacity: f32, flash: f32) {
-        let dark = alpha(blend(colour, [0.0; 3], 0.8), opacity);
-        scene.add(Shape::disc(center, radius, alpha(WHITE, opacity)));
-        scene.add(Shape::disc(center, radius * 0.927, dark));
-        scene.add(Shape::disc(center, radius * 0.854, alpha(colour, opacity)));
-        scene.add(Shape::disc(center, radius * 0.634, dark));
-        if flash > 0.0 {
-            scene.add(Shape::disc(center, radius, alpha(blend(colour, WHITE, 0.6), flash * opacity * 0.5)).additive());
-        }
-    }
-
-    fn number(&self, scene: &mut Scene, center: Vec2, number: usize, opacity: f32) {
-        let height = self.radius * if number < 100 { 0.50 } else { 0.38 };
+    fn number(&self, scene: &mut Scene, center: Vec2, radius: f32, number: usize, opacity: f32) {
+        let height = radius * if number < 100 { 0.50 } else { 0.38 };
         let digits: Vec<usize> = number.to_string().bytes().map(|b| (b - b'0') as usize).collect();
         // Cells are wider than the digits in them.
         let advance = height * 2.0 * digits::ASPECT * 0.74;
