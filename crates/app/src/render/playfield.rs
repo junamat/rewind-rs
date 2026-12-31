@@ -278,7 +278,7 @@ impl Painter<'_> {
                         o.kind != CheckpointKind::Repeat || self.time >= o.time || o.span % 2 != checkpoint.span % 2
                     });
                     if is_next_here && (checkpoint.span < 2 || self.time >= shown_from) {
-                        self.reverse_arrow(scene, object, slider, checkpoint.span, position, colour, opacity);
+                        self.reverse_arrow(scene, object, slider, checkpoint.span, position, opacity);
                     }
                 }
                 CheckpointKind::Tail => {}
@@ -289,7 +289,6 @@ impl Painter<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn reverse_arrow(
         &self,
         scene: &mut Scene,
@@ -297,7 +296,6 @@ impl Painter<'_> {
         slider: &Slider,
         span: usize,
         position: Vec2,
-        colour: [f32; 3],
         opacity: f32,
     ) {
         let (at, before) = if span.is_multiple_of(2) { (1.0, 0.97) } else { (0.0, 0.03) };
@@ -305,7 +303,6 @@ impl Painter<'_> {
         let direction = back.direction().unwrap_or(vec2(1.0, 0.0));
         let beat = ((self.time - object.time) / (300.0 * self.rate)).rem_euclid(1.0) as f32;
         let size = self.radius * (0.36 + 0.06 * (1.0 - ease_out(beat)));
-        scene.add(Shape::disc(position, self.radius * 0.89, alpha(blend(colour, [0.0; 3], 0.55), opacity * 0.85)));
         scene.add(Shape::arrow(position, size, self.radius * 0.17, direction, alpha(WHITE, opacity)));
     }
 
