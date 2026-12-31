@@ -1,0 +1,28 @@
+[package]
+name = "rewind-rs"
+description = "Beautiful osu! replay analyzer for osu!lazer and osu!stable"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ab_glyph = "0.2.33"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+cpal = "0.18.2"
+damascene-fonts-roboto = "0.1.0"
+dirs = "7.0.0"
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11", "clipboard", "system_fonts"] }
+egui = "0.38.1"
+egui-phosphor = { version = "0.15.0", default-features = false, features = ["fill", "bold", "regular"] }
+egui-wgpu = "0.38.1"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+rewind-core.workspace = true
+rewind-library.workspace = true
+rfd = "0.18.0"
+serde = "1.0.230"
+serde_json = "1.0.158"
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "ogg", "vorbis", "wav", "pcm", "aac", "isomp4", "flac"] }
+
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", features = ["wgpu", "eframe"] }

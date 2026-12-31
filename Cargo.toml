@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/library"]
+members = ["crates/core", "crates/library", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,9 @@ repository = "https://github.com/junamat/rewind-rs"
 [workspace.dependencies]
 rewind-core = { path = "crates/core" }
 rewind-library = { path = "crates/library" }
+
+[profile.dev]
+opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2
