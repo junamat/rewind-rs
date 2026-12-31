@@ -73,6 +73,17 @@ impl Slider {
         let span = if progress >= 1.0 { self.spans - 1 } else { p as usize };
         if span % 2 == 1 { 1.0 - within } else { within }
     }
+
+    /// Both ends of the part of the path that the ball still has to go through. Until the last span it is
+    /// all of it.
+    pub fn path_left(&self, progress: f64) -> (f64, f64) {
+        let last = self.spans.saturating_sub(1);
+        if progress.clamp(0.0, 1.0) * (self.spans as f64) < last as f64 {
+            return (0.0, 1.0);
+        }
+        let ball = self.path_progress(progress);
+        if last % 2 == 1 { (0.0, ball) } else { (ball, 1.0) }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -395,6 +406,15 @@ mod tests {
         let heights: Vec<_> = p.objects.iter().map(|o| o.stack_height).collect();
         assert_eq!(heights, [2, 1, 0]);
         assert!(p.objects[0].pos.x < p.objects[1].pos.x);
+    }
+
+    #[test]
+    fn sliders_shrink_behind_the_ball_in_the_last_span() {
+        let p = Playable::new(&map("0,0,1000,2,0,L|100:0,1,100\n0,0,3000,2,0,L|100:0,2,100\n"), &Mods::default());
+        let left = |object: usize, progress| p.objects[object].slider().unwrap().path_left(progress);
+        assert_eq!([0.0, 0.25, 1.0].map(|t| left(0, t)), [(0.0, 1.0), (0.25, 1.0), (1.0, 1.0)]);
+        // The second span goes back to the start.
+        assert_eq!([0.25, 0.5, 0.75, 1.0].map(|t| left(1, t)), [(0.0, 1.0), (0.0, 1.0), (0.0, 0.5), (0.0, 0.0)]);
     }
 
     #[test]

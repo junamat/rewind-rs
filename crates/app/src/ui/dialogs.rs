@@ -85,6 +85,11 @@ fn options(ui: &mut Ui, settings: &mut Settings, problems: &HashMap<usize, Strin
     option(ui, "Background dim", |ui| measure(ui, &mut settings.background_dim, 0.0..=1.0, percent));
     option(ui, "Background blur", |ui| measure(ui, &mut settings.blur, 0.0..=1.0, percent));
     option(ui, "Playfield corners", |ui| _ = switch(ui, &mut settings.show_border));
+    section(ui, "Notes");
+    option(ui, "Fade circles in", |ui| _ = switch(ui, &mut settings.notes.fade_in));
+    option(ui, "Fade circles out", |ui| _ = switch(ui, &mut settings.notes.fade_out));
+    option(ui, "Snaking in sliders", |ui| _ = switch(ui, &mut settings.notes.snake_in));
+    option(ui, "Snaking out sliders", |ui| _ = switch(ui, &mut settings.notes.snake_out));
     section(ui, "Library");
     let starts = [
         (PreviewStart::OnClick, "On click", "Click on the picture of the play"),

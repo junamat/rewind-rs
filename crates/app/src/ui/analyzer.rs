@@ -55,7 +55,8 @@ fn show_stage(ui: &mut Ui, stage: Rect, viewer: &mut Viewer, settings: &Settings
         picture: viewer.picture.clone(),
         ..Default::default()
     };
-    let options = Options { hidden: viewer.hidden, show_border: settings.show_border, plain_cursor: None };
+    let options =
+        Options { hidden: viewer.hidden, show_border: settings.show_border, notes: settings.notes, plain_cursor: None };
     playfield::draw(&mut scene, &session, view, time, &options);
     ui.painter().add(egui_wgpu::Callback::new_paint_callback(stage, SceneCallback { scene, target }));
 

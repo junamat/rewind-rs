@@ -703,7 +703,7 @@ fn write_png(image: &egui::ColorImage, path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::session::EventKind;
-    use crate::settings::PreviewStart;
+    use crate::settings::{Notes, PreviewStart};
     use egui_kittest::Harness;
 
     fn settle(harness: &mut Harness<App>, mut ready: impl FnMut(&App) -> bool) {
@@ -776,6 +776,30 @@ mod tests {
                 shot(&mut harness, name);
             }
         }
+        // The same moments with everything on and with everything off.
+        let hit = |i: &usize| session.fates[*i].head.is_some_and(|(_, hit)| hit);
+        for spans in [1, 2, 3] {
+            let is_it = |i: &usize| {
+                let object = &session.map.objects[*i];
+                object.slider().is_some_and(|s| s.spans == spans) && object.duration() > 150.0 * spans as f64
+            };
+            let Some(i) = (0..session.map.objects.len()).filter(hit).find(is_it) else { continue };
+            let object = &session.map.objects[i];
+            let span = object.slider().unwrap().span_duration;
+            for (time, moment) in [
+                (object.time - session.map.preempt * 0.85, "in"),
+                (session.fates[i].head.unwrap().0 + 20.0, "hit"),
+                (object.end_time - span * 0.4, "out"),
+            ] {
+                for on in [true, false] {
+                    harness.state_mut().settings.notes =
+                        Notes { fade_in: on, fade_out: on, snake_in: on, snake_out: on };
+                    harness.state().viewer.as_ref().unwrap().clock.seek(time);
+                    shot(&mut harness, &format!("notes-{spans}-{moment}-{on}.png"));
+                }
+            }
+        }
+        harness.state_mut().settings.notes = Notes::default();
         let other = match session.ruleset {
             Ruleset::Lazer => Ruleset::Stable,
             Ruleset::Stable => Ruleset::Lazer,
@@ -808,14 +832,26 @@ mod tests {
         press(&mut harness, pos2(534.0, 208.0));
         assert_ne!(harness.state().settings.show_border, before.show_border);
         press(&mut harness, pos2(534.0, 208.0));
-        press(&mut harness, pos2(296.0, 415.0));
+        // Tall enough to see every setting.
+        harness.set_size(vec2(1600.0, 1200.0));
+        for (n, y) in [288.0, 332.0, 376.0, 420.0].into_iter().enumerate() {
+            let notes = |h: &Harness<App>| {
+                let n = h.state().settings.notes;
+                [n.fade_in, n.fade_out, n.snake_in, n.snake_out]
+            };
+            let old = notes(&harness);
+            press(&mut harness, pos2(534.0, y));
+            assert!((0..4).all(|i| (notes(&harness)[i] != old[i]) == (i == n)));
+            press(&mut harness, pos2(534.0, y));
+        }
+        press(&mut harness, pos2(296.0, 629.0));
         assert_eq!(harness.state().settings.volume, 0.0);
         harness.state_mut().settings.volume = before.volume;
-        press(&mut harness, pos2(372.0, 585.0));
+        press(&mut harness, pos2(372.0, 799.0));
         assert_eq!(harness.state().settings.after_finishing, Reaction::Nothing);
         harness.state_mut().settings = before.clone();
         harness.step();
-        press(&mut harness, pos2(80.0, 765.0));
+        press(&mut harness, pos2(80.0, 979.0));
         harness.key_press(Key::Escape);
         harness.step();
         assert!(harness.state().panel.is_some(), "the first one only leaves the name");

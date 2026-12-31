@@ -13,6 +13,24 @@ pub enum Reaction {
     Nothing,
 }
 
+/// How notes come and go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Notes {
+    pub fade_in: bool,
+    pub fade_out: bool,
+    /// Sliders grow from their start.
+    pub snake_in: bool,
+    /// Sliders disappear behind the ball.
+    pub snake_out: bool,
+}
+
+impl Default for Notes {
+    fn default() -> Self {
+        Notes { fade_in: true, fade_out: true, snake_in: true, snake_out: true }
+    }
+}
+
 /// What makes the selected play of the library move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -32,6 +50,7 @@ pub struct Settings {
     pub background_dim: f32,
     pub blur: f32,
     pub show_border: bool,
+    pub notes: Notes,
     pub show_panels: bool,
     /// Which marks are visible under the graph of the timeline, in the order of `EventKind::ALL`.
     pub timeline_marks: [bool; 4],
@@ -61,6 +80,7 @@ impl Default for Settings {
             background_dim: 0.8,
             blur: 1.0,
             show_border: true,
+            notes: Notes::default(),
             show_panels: true,
             timeline_marks: [true; 4],
             preview: PreviewStart::AfterWait,

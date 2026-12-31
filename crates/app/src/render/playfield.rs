@@ -3,6 +3,7 @@
 use super::digits;
 use super::shapes::{Rgba, Scene, Shape, WHITE, alpha, blend, rgb};
 use crate::session::Session;
+use crate::settings::Notes;
 use rewind_core::analysis::{Cause, Detail, Miss};
 use rewind_core::math::{PLAYFIELD_HEIGHT, PLAYFIELD_WIDTH, Vec2, vec2};
 use rewind_core::playable::{CheckpointKind, HitObject, Slider};
@@ -68,6 +69,7 @@ impl View {
 pub struct Options {
     pub hidden: bool,
     pub show_border: bool,
+    pub notes: Notes,
     /// Leaves out what explains the play, with only a dot for the cursor, which is this visible.
     pub plain_cursor: Option<f32>,
 }
@@ -174,8 +176,16 @@ impl Painter<'_> {
     }
 
     fn appearance(&self, object: &HitObject) -> f32 {
-        let map = &self.session.map;
-        progress(self.time, object.time - map.preempt, map.fade_in)
+        self.fade_in(object, self.session.map.fade_in)
+    }
+
+    /// Opacity of something that comes with a note and takes this long, unless notes appear at once.
+    fn fade_in(&self, object: &HitObject, duration: f64) -> f32 {
+        let start = object.time - self.session.map.preempt;
+        if self.options.notes.fade_in || object.is_spinner() {
+            return progress(self.time, start, duration);
+        }
+        if self.time >= start { 1.0 } else { 0.0 }
     }
 
     /// Opacity under Hidden, where notes disappear before they have to be hit.
@@ -205,6 +215,9 @@ impl Painter<'_> {
         {
             let t = progress(self.time, judged, if hit { HIT_FADE } else { MISS_FADE } * self.rate);
             opacity *= 1.0 - t;
+            if hit && !self.options.notes.fade_out {
+                return;
+            }
             if hit {
                 scale += 0.2 * ease_out(t);
             } else if self.options.plain_cursor.is_none() {
@@ -240,7 +253,7 @@ impl Painter<'_> {
         }
         let map = &self.session.map;
         let left = progress(object.time - self.time, 0.0, map.preempt);
-        let opacity = progress(self.time, object.time - map.preempt, (map.fade_in * 2.0).min(map.preempt)) * 0.9;
+        let opacity = self.fade_in(object, (map.fade_in * 2.0).min(map.preempt)) * 0.9;
         let radius = self.radius * (1.0 + 3.0 * left);
         let width = (self.radius * 0.073).max(1.5);
         let colour = self.colour(i);
@@ -261,9 +274,17 @@ impl Painter<'_> {
         }
         let colour = self.colour(i);
         // The body grows from the head while it appears.
-        let grown = progress(self.time, object.time - map.preempt, map.preempt / 3.0) as f64;
-        let points: Vec<Vec2> =
-            slider.path.slice(0.0, grown).into_iter().map(|p| self.view.at(object.pos + p)).collect();
+        let notes = self.options.notes;
+        let grown =
+            if notes.snake_in { progress(self.time, object.time - map.preempt, map.preempt / 3.0) as f64 } else { 1.0 };
+        // Like in osu!lazer, it stays whole while its circle has not been hit.
+        let is_followed = self.session.fates[i].head.is_some_and(|(t, hit)| hit && self.time >= t);
+        let (from, to) = if notes.snake_out && is_followed && self.time >= object.time {
+            slider.path_left(progress(self.time, object.time, object.duration()) as f64)
+        } else {
+            (0.0, grown)
+        };
+        let points: Vec<Vec2> = slider.path.slice(from, to).into_iter().map(|p| self.view.at(object.pos + p)).collect();
         scene.add_body(&points, self.radius, colour, opacity);
 
         let start = object.time;

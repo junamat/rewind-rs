@@ -153,7 +153,7 @@ impl Preview {
                 ..Default::default()
             };
             let hidden = session.replay.mods.has("HD");
-            let options = Options { hidden, show_border: false, plain_cursor: Some(cursor) };
+            let options = Options { hidden, show_border: false, notes: settings.notes, plain_cursor: Some(cursor) };
             playfield::draw(&mut scene, session, view, self.time, &options);
             painter.add(egui_wgpu::Callback::new_paint_callback(rect, SceneCallback { scene, target }));
         }
