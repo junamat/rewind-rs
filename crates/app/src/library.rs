@@ -3,7 +3,7 @@
 use crate::audio::Song;
 use crate::render::shapes::Picture;
 use crate::session::Session;
-use rewind_library::{Client, Score};
+use rewind_library::{Client, Folder, Score};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -14,7 +14,8 @@ pub type Clients = Arc<Vec<Box<dyn Client>>>;
 
 pub enum News {
     Scores(Vec<Score>),
-    Problem(String),
+    /// Something is wrong with the folder at this position of the list.
+    Problem(usize, String),
     /// A replay was just exported from one of the clients.
     Exported(PathBuf),
 }
@@ -27,11 +28,22 @@ pub struct Library {
 }
 
 impl Library {
-    pub fn open(lazer: Option<&Path>, stable: Option<&Path>, ctx: egui::Context) -> Library {
-        let clients: Clients = Arc::new(rewind_library::open_clients(lazer, stable));
+    pub fn open(folders: &[Folder], ctx: egui::Context) -> Library {
         let (sender, news) = channel();
+        let mut clients = Vec::new();
+        let mut positions = Vec::new();
+        for (n, folder) in folders.iter().enumerate().filter(|(_, f)| f.enabled) {
+            match folder.open() {
+                Ok(client) => {
+                    clients.push(client);
+                    positions.push(n);
+                }
+                Err(e) => _ = sender.send(News::Problem(n, format!("Could not open {}: {e}", folder.name))),
+            }
+        }
+        let clients: Clients = Arc::new(clients);
         let stop = Arc::new(AtomicBool::new(false));
-        let watcher = Watcher { clients: clients.clone(), sender, stop: stop.clone(), ctx };
+        let watcher = Watcher { clients: clients.clone(), positions, sender, stop: stop.clone(), ctx };
         std::thread::spawn(move || watcher.run());
         Library { clients, news, stop }
     }
@@ -45,6 +57,8 @@ impl Drop for Library {
 
 struct Watcher {
     clients: Clients,
+    /// Where each client is in the list of folders.
+    positions: Vec<usize>,
     sender: Sender<News>,
     stop: Arc<AtomicBool>,
     ctx: egui::Context,
@@ -72,12 +86,13 @@ impl Watcher {
 
     fn list(&self) {
         let mut scores = Vec::new();
-        for client in self.clients.iter() {
+        for (client, &position) in self.clients.iter().zip(&self.positions) {
             match client.scores() {
                 Ok(found) => scores.extend(found),
-                Err(e) => self.send(News::Problem(format!("Could not read osu!{}: {e}", client.kind()))),
+                Err(e) => self.send(News::Problem(position, format!("Could not read {}: {e}", client.name()))),
             }
         }
+        rewind_library::remove_copies(&mut scores);
         scores.sort_by_key(|s| std::cmp::Reverse(s.date));
         self.send(News::Scores(scores));
     }
@@ -187,7 +202,7 @@ impl Thumbnails {
                 while woken.lock().unwrap().recv().is_ok() {
                     // The latest request is the most likely to still be on screen.
                     let Some(path) = requests.lock().unwrap().pop() else { continue };
-                    let image = open_image(&path).map(|i| {
+                    let image = rewind_library::background_image(&path).and_then(|p| open_image(&p)).map(|i| {
                         let [w, h] = THUMBNAIL;
                         let small = i.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgba8();
                         egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], small.as_raw())

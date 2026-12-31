@@ -140,7 +140,7 @@ impl Home {
         let (glyph, text, detail) = if self.scores.is_none() {
             (icon::HOURGLASS, "Reading your plays…", "")
         } else if !found_osu {
-            (icon::FOLDER_OPEN, "osu! was not found", "Set its folder in the settings, or drop a replay here")
+            (icon::FOLDER_OPEN, "osu! was not found", "Add its folder in the settings, or drop a replay here")
         } else if self.search.is_empty() {
             (icon::REWIND, "No plays yet", "Finish a map in osu!, or drop a replay here")
         } else {

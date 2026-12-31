@@ -11,7 +11,7 @@ fn main() {
     let kind = if args.next().as_deref() == Some("stable") { ClientKind::Stable } else { ClientKind::Lazer };
     let limit = args.next().and_then(|a| a.parse().ok()).unwrap_or(300);
 
-    let clients = rewind_library::open_clients(None, None);
+    let clients = rewind_library::open_found();
     let Some(client) = clients.iter().find(|c| c.kind() == kind) else { return eprintln!("osu!{kind} not found") };
     let mut causes: BTreeMap<Cause, usize> = BTreeMap::new();
     let mut plays = 0;

@@ -1,7 +1,7 @@
 use crate::audio::Output;
 use crate::library::{self, Library, Loaded, News};
 use crate::settings::Settings;
-use crate::ui::dialogs::{self, Folder, Found};
+use crate::ui::dialogs::{self, Choose};
 use crate::ui::home::{self, Home};
 use crate::ui::theme::*;
 use crate::ui::{analyzer, playbar};
@@ -9,7 +9,8 @@ use crate::viewer::Viewer;
 use egui::{Align2, Color32, Key, Rect, Sense, Ui, pos2, vec2};
 use egui_wgpu::wgpu::TextureFormat;
 use rewind_core::sim::Ruleset;
-use rewind_library::ClientKind;
+use rewind_library::{ClientKind, Folder};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -31,7 +32,7 @@ enum Dialog {
 
 enum Picked {
     Replay(PathBuf),
-    Folder(Folder, PathBuf),
+    Folder(Choose, PathBuf),
 }
 
 struct Toast {
@@ -45,6 +46,8 @@ pub struct App {
     settings: Settings,
     saved: Settings,
     library: Library,
+    /// What went wrong with each folder of the settings.
+    problems: HashMap<usize, String>,
     home: Home,
     viewer: Option<Viewer>,
     loading: Option<Receiver<Loaded>>,
@@ -60,14 +63,16 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext, replay: Option<PathBuf>) -> App {
         install(&cc.egui_ctx);
-        let settings = Settings::load();
-        let library = open_library(&settings, &cc.egui_ctx);
+        let mut settings = Settings::load();
+        settings.add_found_folders(rewind_library::find_folders());
+        let library = Library::open(&settings.folders, cc.egui_ctx.clone());
         let target = cc.wgpu_render_state.as_ref().expect("the app always uses wgpu").target_format;
         let mut app = App {
             page: Page::Home,
             saved: settings.clone(),
             settings,
             library,
+            problems: HashMap::new(),
             home: Home::new(cc.egui_ctx.clone()),
             viewer: None,
             loading: None,
@@ -102,7 +107,10 @@ impl App {
         for news in news {
             match news {
                 News::Scores(scores) => self.home.set_scores(scores),
-                News::Problem(text) => self.notify(text, true),
+                News::Problem(folder, text) => {
+                    self.problems.insert(folder, text.clone());
+                    self.notify(text, true);
+                }
                 News::Exported(path) if self.settings.open_exports => self.open(path, ctx),
                 News::Exported(_) => {}
             }
@@ -144,8 +152,7 @@ impl App {
             self.picked = None;
             match picked {
                 Picked::Replay(path) => self.open(path, ctx),
-                Picked::Folder(Folder::Lazer, path) => self.settings.lazer_folder = Some(path),
-                Picked::Folder(Folder::Stable, path) => self.settings.stable_folder = Some(path),
+                Picked::Folder(choose, path) => self.use_folder(choose, path),
             }
         }
         if let Some(saved) = self.screenshot.as_ref().and_then(|s| s.try_recv().ok()) {
@@ -154,6 +161,26 @@ impl App {
                 Ok(path) => self.notify(format!("Saved to {}", path.display()), false),
                 Err(e) => self.notify(format!("Could not save the screenshot: {e}"), true),
             }
+        }
+    }
+
+    fn use_folder(&mut self, choose: Choose, path: PathBuf) {
+        let is_new = match choose {
+            Choose::Change(n) => self.settings.move_folder(n, &path),
+            Choose::Add => {
+                let kind = rewind_library::detect(&path);
+                if kind.is_none() {
+                    self.notify("There are no osu! databases here. Choose which client it works like", true);
+                }
+                let mut folder = Folder::new(kind.unwrap_or(ClientKind::Lazer), path);
+                if let Some(name) = folder.path.file_name() {
+                    folder.name = name.to_string_lossy().into_owned();
+                }
+                self.settings.add_folder(folder)
+            }
+        };
+        if !is_new {
+            self.notify("That folder is already in the list", false);
         }
     }
 
@@ -172,7 +199,7 @@ impl App {
     }
 
     /// Asks for a file in another thread, because the dialog blocks until it is closed.
-    fn pick(&mut self, ctx: &egui::Context, folder: Option<Folder>) {
+    fn pick(&mut self, ctx: &egui::Context, folder: Option<Choose>) {
         let (sender, receiver) = channel();
         self.picked = Some(receiver);
         let ctx = ctx.clone();
@@ -311,10 +338,7 @@ impl App {
     fn dialogs(&mut self, ctx: &egui::Context) {
         let close = match self.dialog {
             Some(Dialog::Settings) => {
-                let folder =
-                    |kind| self.library.clients.iter().find(|c| c.kind() == kind).map(|c| c.folder().to_owned());
-                let found = Found { lazer: folder(ClientKind::Lazer), stable: folder(ClientKind::Stable) };
-                let (close, choose) = dialogs::settings(ctx, &mut self.settings, &found);
+                let (close, choose) = dialogs::settings(ctx, &mut self.settings, &self.problems);
                 if let Some(folder) = choose {
                     self.pick(ctx, Some(folder));
                 }
@@ -356,15 +380,16 @@ impl App {
     }
 
     fn apply_settings(&mut self, ctx: &egui::Context) {
-        if self.settings == self.saved || ctx.input(|i| i.pointer.any_down()) {
-            // Sound changes should be heard while the slider is still being dragged.
+        if self.settings == self.saved || ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input() {
+            // Sound changes should be heard while the slider is still being dragged. The rest waits
+            // until the user has finished.
             self.apply_sound();
             return;
         }
         self.apply_sound();
-        let folders = |s: &Settings| (s.lazer_folder.clone(), s.stable_folder.clone());
-        if folders(&self.settings) != folders(&self.saved) {
-            self.library = open_library(&self.settings, ctx);
+        if self.settings.folders != self.saved.folders {
+            self.problems.clear();
+            self.library = Library::open(&self.settings.folders, ctx.clone());
         }
         self.settings.save();
         self.saved = self.settings.clone();
@@ -394,10 +419,6 @@ impl eframe::App for App {
         self.show_toast(&ctx);
         self.apply_settings(&ctx);
     }
-}
-
-fn open_library(settings: &Settings, ctx: &egui::Context) -> Library {
-    Library::open(settings.lazer_folder.as_deref(), settings.stable_folder.as_deref(), ctx.clone())
 }
 
 fn save_screenshot(image: &egui::ColorImage) -> Result<PathBuf, String> {

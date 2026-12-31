@@ -2864,6 +2864,7 @@ dependencies = [
  "md5",
  "memmap2",
  "rewind-core",
+ "serde",
 ]
 
 [[package]]

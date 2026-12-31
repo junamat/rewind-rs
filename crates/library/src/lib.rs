@@ -6,11 +6,15 @@ pub mod realm;
 pub mod stable;
 
 use rewind_core::mods::Mods;
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// How a client stores its data. Modified clients usually keep the structure of one of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ClientKind {
     Lazer,
     Stable,
@@ -25,10 +29,58 @@ impl fmt::Display for ClientKind {
     }
 }
 
+/// A folder where a client keeps its data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folder {
+    pub name: String,
+    pub path: PathBuf,
+    pub kind: ClientKind,
+    pub enabled: bool,
+}
+
+impl Folder {
+    pub fn new(kind: ClientKind, path: PathBuf) -> Folder {
+        Folder { name: kind.to_string(), path, kind, enabled: true }
+    }
+
+    pub fn open(&self) -> Result<Box<dyn Client>, LibraryError> {
+        let name: Arc<str> = self.name.as_str().into();
+        Ok(match self.kind {
+            ClientKind::Lazer => Box::new(lazer::Lazer::open(name, &self.path)?),
+            ClientKind::Stable => Box::new(stable::Stable::open(name, &self.path)?),
+        })
+    }
+}
+
+/// Guesses the structure of a folder from the databases in it.
+pub fn detect(folder: &Path) -> Option<ClientKind> {
+    if lazer::is_folder(folder) {
+        Some(ClientKind::Lazer)
+    } else if folder.join("osu!.db").is_file() || folder.join("scores.db").is_file() {
+        Some(ClientKind::Stable)
+    } else {
+        None
+    }
+}
+
+/// The official clients, when they are in their usual places.
+pub fn find_folders() -> Vec<Folder> {
+    let lazer = lazer::default_folder().map(|f| Folder::new(ClientKind::Lazer, f));
+    let stable = stable::default_folder().map(|f| Folder::new(ClientKind::Stable, f));
+    lazer.into_iter().chain(stable).collect()
+}
+
+/// Opens every folder found by [`find_folders`].
+pub fn open_found() -> Vec<Box<dyn Client>> {
+    find_folders().iter().filter_map(|f| f.open().ok()).collect()
+}
+
 /// A play stored by one of the clients.
 #[derive(Clone, Debug)]
 pub struct Score {
     pub client: ClientKind,
+    /// Name of the folder that it comes from.
+    pub source: Arc<str>,
     pub replay: PathBuf,
     pub beatmap_md5: String,
     pub title: String,
@@ -43,6 +95,7 @@ pub struct Score {
     pub max_combo: u32,
     /// Seconds since the Unix epoch.
     pub date: i64,
+    /// An image, or the beatmap that names it when only the beatmap knows.
     pub background: Option<PathBuf>,
 }
 
@@ -79,7 +132,26 @@ impl MapFiles {
     }
 }
 
+/// The image behind [`Score::background`].
+pub fn background_image(path: &Path) -> Option<PathBuf> {
+    if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("osu")) {
+        return Some(path.to_owned());
+    }
+    let map = rewind_core::beatmap::Beatmap::parse(&std::fs::read(path).ok()?).ok()?;
+    MapFiles::in_folder(path.to_owned()).resolve(&map.background_file)
+}
+
+/// Leaves only the first copy of each play. The same one can be in several folders, for example
+/// after importing it from osu!stable into osu!lazer.
+pub fn remove_copies(scores: &mut Vec<Score>) {
+    let mut seen = HashSet::new();
+    scores.retain(|s| seen.insert((s.beatmap_md5.clone(), s.player.clone(), s.date, s.max_combo, s.misses)));
+}
+
 pub trait Client: Send + Sync {
+    /// The name that the user gave to the folder.
+    fn name(&self) -> &str;
+
     fn kind(&self) -> ClientKind;
 
     fn folder(&self) -> &Path;
@@ -113,20 +185,6 @@ impl From<realm::RealmError> for LibraryError {
     }
 }
 
-/// Opens the clients found in their usual locations, or in the given folders when set.
-pub fn open_clients(lazer: Option<&Path>, stable: Option<&Path>) -> Vec<Box<dyn Client>> {
-    let mut clients: Vec<Box<dyn Client>> = Vec::new();
-    let lazer = lazer.map(Path::to_owned).or_else(lazer::default_folder);
-    if let Some(client) = lazer.and_then(|f| lazer::Lazer::open(&f)) {
-        clients.push(Box::new(client));
-    }
-    let stable = stable.map(Path::to_owned).or_else(stable::default_folder);
-    if let Some(client) = stable.and_then(|f| stable::Stable::open(&f)) {
-        clients.push(Box::new(client));
-    }
-    clients
-}
-
 /// The identifier that replays use for their beatmap.
 pub fn md5_hex(bytes: &[u8]) -> String {
     format!("{:x}", md5::compute(bytes))
@@ -157,6 +215,23 @@ fn resolve_ignoring_case(folder: &Path, name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structure_is_guessed_from_the_databases() {
+        let root = std::env::temp_dir().join(format!("rewind-detect-{}", std::process::id()));
+        for (name, file) in [("a", "client.realm"), ("b", "osu!.db"), ("c", "scores.db"), ("d", "notes.txt")] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join(file), b"").unwrap();
+        }
+        // osu!lazer leaves only this file behind when its data is moved.
+        std::fs::create_dir_all(root.join("e")).unwrap();
+        std::fs::write(root.join("e/storage.ini"), format!("FullPath = {}", root.join("a").display())).unwrap();
+        let found = ["a", "b", "c", "d", "e"].map(|name| detect(&root.join(name)));
+        let (lazer, stable) = (Some(ClientKind::Lazer), Some(ClientKind::Stable));
+        assert_eq!(found, [lazer, stable, stable, None, lazer]);
+        assert!(Folder::new(ClientKind::Lazer, root.join("b")).open().is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn names_ignore_case_but_stay_in_the_folder() {

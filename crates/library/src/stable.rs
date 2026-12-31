@@ -12,6 +12,7 @@ const UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
 const FILE_TIME_EPOCH_TICKS: i64 = 504_911_232_000_000_000;
 
 pub struct Stable {
+    name: Arc<str>,
     folder: PathBuf,
     songs: PathBuf,
     beatmaps: Mutex<Option<(SystemTime, Arc<Beatmaps>)>>,
@@ -23,6 +24,8 @@ struct Entry {
     title: String,
     artist: String,
     difficulty: String,
+    /// Without mods, when the game has calculated them.
+    stars: Option<f64>,
     osu: PathBuf,
 }
 
@@ -42,12 +45,11 @@ pub fn default_folder() -> Option<PathBuf> {
 }
 
 impl Stable {
-    pub fn open(folder: &Path) -> Option<Stable> {
-        folder.join("osu!.db").exists().then(|| Stable {
-            songs: songs_folder(folder),
-            folder: folder.to_owned(),
-            beatmaps: Mutex::new(None),
-        })
+    pub fn open(name: Arc<str>, folder: &Path) -> Result<Stable, LibraryError> {
+        if !folder.join("osu!.db").is_file() {
+            return Err(LibraryError("there is no osu!.db in this folder".into()));
+        }
+        Ok(Stable { name, songs: songs_folder(folder), folder: folder.to_owned(), beatmaps: Mutex::new(None) })
     }
 
     /// Reading `osu!.db` takes a moment in big libraries, so it is kept until the game changes it.
@@ -91,6 +93,10 @@ fn songs_folder(folder: &Path) -> PathBuf {
 }
 
 impl Client for Stable {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
     fn kind(&self) -> ClientKind {
         ClientKind::Stable
     }
@@ -126,19 +132,20 @@ impl Client for Stable {
             let total = (great + ok + meh + miss).max(1.0);
             scores.push(Score {
                 client: ClientKind::Stable,
+                source: self.name.clone(),
                 replay,
                 beatmap_md5: raw.beatmap_md5,
                 title: map.title.clone(),
                 artist: map.artist.clone(),
                 difficulty: map.difficulty.clone(),
                 player: raw.player,
-                stars: None,
+                stars: map.stars,
                 mods: Mods::from_legacy(raw.mods),
                 accuracy: (great * 300.0 + ok * 100.0 + meh * 50.0) / (total * 300.0),
                 misses: raw.counts[3] as u32,
                 max_combo: raw.max_combo as u32,
                 date: (raw.ticks - UNIX_EPOCH_TICKS) / 10_000_000,
-                background: None,
+                background: Some(map.osu.clone()),
             });
         });
         scores.sort_by_key(|s| std::cmp::Reverse(s.date));
@@ -229,12 +236,21 @@ fn read_beatmaps(bytes: &[u8], songs: &Path) -> Option<Beatmaps> {
         r.skip(1 + 2 * 3 + 8)?;
         r.skip(if version < 20_140_609 { 4 } else { 16 })?;
         r.skip(8)?;
+        let mut stars = None;
         if version >= 20_140_609 {
             // Star ratings per mod combination; they became floats in 2025.
-            let entry = if version >= 20_250_107 { 10 } else { 14 };
-            for _ in 0..4 {
-                let n = r.count()?;
-                r.skip(n.checked_mul(entry)?)?;
+            let floats = version >= 20_250_107;
+            for mode in 0..4 {
+                for _ in 0..r.count()? {
+                    r.skip(1)?;
+                    let mods = r.i32()?;
+                    r.skip(1)?;
+                    let value =
+                        if floats { r.take().map(f32::from_le_bytes)? as f64 } else { f64::from_le_bytes(r.take()?) };
+                    if mode == 0 && mods == 0 {
+                        stars = Some(value);
+                    }
+                }
             }
         }
         r.skip(4 * 3)?;
@@ -255,7 +271,7 @@ fn read_beatmaps(bytes: &[u8], songs: &Path) -> Option<Beatmaps> {
         r.skip(4 + 1)?;
         if mode == 0 {
             let osu = songs.join(folder.trim_end().replace('\\', "/")).join(file);
-            out.insert(md5, Entry { title, artist, difficulty, osu });
+            out.insert(md5, Entry { title, artist, difficulty, stars, osu });
         }
     }
     Some(out)

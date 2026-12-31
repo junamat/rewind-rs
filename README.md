@@ -7,7 +7,8 @@ A replay analyzer for osu!standard that tells you **why** you missed. It is a re
 
 ## What it does
 
-- Reads your plays straight from osu!lazer's and osu!stable's own files, without exporting anything.
+- Reads your plays straight from osu!lazer's and osu!stable's own files, without exporting anything, and from
+  any other client that stores them like one of those.
   It never writes to them.
 - Plays the replay with its song at any speed, frame by frame if you want.
 - Names the cause of every miss:

@@ -3,7 +3,7 @@
 //! `cargo run --release --example check -- [lazer|stable] [limit] [-v]`
 
 use rewind_core::{beatmap::Beatmap, mods::Mods, playable::Playable, replay::Replay, sim, stats::Timeline};
-use rewind_library::{Client, ClientKind, Score, open_clients};
+use rewind_library::{Client, ClientKind, Score, open_found};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,7 +15,7 @@ fn main() {
     let only =
         |kind: ClientKind| !args.iter().any(|a| a == "lazer" || a == "stable") || args.contains(&kind.to_string());
 
-    for client in open_clients(None, None) {
+    for client in open_found() {
         if !only(client.kind()) {
             continue;
         }

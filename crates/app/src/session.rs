@@ -169,11 +169,14 @@ impl Session {
 
 fn find_beatmap(replay: &Replay, path: &Path, clients: &[Box<dyn Client>]) -> Result<MapFiles, String> {
     let mut problem = None;
-    for client in clients {
+    // The client of the replay is the most likely to have its beatmap.
+    let mut clients: Vec<_> = clients.iter().collect();
+    clients.sort_by_key(|c| !path.starts_with(c.folder()));
+    for client in &clients {
         match client.find_beatmap(&replay.beatmap_md5) {
             Ok(Some(files)) => return Ok(files),
             Ok(None) => {}
-            Err(e) => problem = Some(format!("Could not read osu!{}: {e}", client.kind())),
+            Err(e) => problem = Some(format!("Could not read {}: {e}", client.name())),
         }
     }
     // A beatmap next to the replay also works, even without osu! installed.
@@ -186,7 +189,7 @@ fn find_beatmap(replay: &Replay, path: &Path, clients: &[Box<dyn Client>]) -> Re
     }
     Err(problem.unwrap_or_else(|| {
         if clients.is_empty() {
-            "osu! was not found on this computer. Set its folder in the settings.".into()
+            "osu! was not found on this computer. Add its folder in the settings.".into()
         } else {
             "You do not have the beatmap of this replay, or it was updated since then".into()
         }

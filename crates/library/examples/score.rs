@@ -4,7 +4,7 @@
 
 use rewind_core::score::{Balance, ScoreTimeline};
 use rewind_core::{beatmap::Beatmap, playable::Playable, replay::Replay, sim, stats::Timeline};
-use rewind_library::{Client, Score, open_clients};
+use rewind_library::{Client, Score, open_found};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,7 +15,7 @@ const THREADS: usize = 6;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let verbose = args.iter().any(|a| a == "-v");
-    for client in open_clients(None, None) {
+    for client in open_found() {
         let kind = client.kind().to_string();
         if args.iter().any(|a| a == "lazer" || a == "stable") && !args.contains(&kind) {
             continue;

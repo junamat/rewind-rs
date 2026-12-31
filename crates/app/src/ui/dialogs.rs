@@ -3,7 +3,9 @@
 use super::theme::*;
 use crate::settings::Settings;
 use egui::{Align, Color32, Layout, Ui};
-use std::path::PathBuf;
+use rewind_core::sim::Ruleset;
+use rewind_library::ClientKind;
+use std::collections::HashMap;
 
 fn dialog(ctx: &egui::Context, title: &str, width: f32, contents: impl FnOnce(&mut Ui)) -> bool {
     let frame = egui::Frame::new().fill(Color32::from_rgb(36, 36, 36)).corner_radius(RADIUS).inner_margin(24);
@@ -44,56 +46,83 @@ fn percent(ui: &mut Ui, value: &mut f32) {
     );
 }
 
-/// Which osu! folder the user wants to choose.
+/// What the user wants to choose a folder for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Folder {
-    Lazer,
-    Stable,
+pub enum Choose {
+    /// A new folder in the list.
+    Add,
+    /// Another place for the folder at this position.
+    Change(usize),
 }
 
-pub struct Found {
-    pub lazer: Option<PathBuf>,
-    pub stable: Option<PathBuf>,
-}
-
-/// Returns whether to close it, and the folder to choose if any.
-pub fn settings(ctx: &egui::Context, settings: &mut Settings, found: &Found) -> (bool, Option<Folder>) {
+/// Returns whether to close it, and what to choose a folder for, if anything.
+pub fn settings(
+    ctx: &egui::Context,
+    settings: &mut Settings,
+    problems: &HashMap<usize, String>,
+) -> (bool, Option<Choose>) {
     let mut choose = None;
-    let close = dialog(ctx, "Settings", 460.0, |ui| {
-        section(ui, "PLAYFIELD");
-        line(ui, "Background dim", |ui| percent(ui, &mut settings.background_dim));
-        line(ui, "Background blur", |ui| percent(ui, &mut settings.background_blur));
-        line(ui, "Playfield border", |ui| _ = switch(ui, &mut settings.show_border));
-        line(ui, "Analysis panels", |ui| _ = switch(ui, &mut settings.show_panels));
-        section(ui, "AUDIO");
-        line(ui, "Volume", |ui| percent(ui, &mut settings.volume));
-        line(ui, "Delay the song", |ui| {
-            ui.add(egui::Slider::new(&mut settings.audio_offset, -150..=150).suffix(" ms"));
-        });
-        section(ui, "OSU!");
-        line(ui, "Open replays when they are exported", |ui| _ = switch(ui, &mut settings.open_exports));
-        let folders = [
-            (Folder::Lazer, "lazer", &found.lazer, &mut settings.lazer_folder),
-            (Folder::Stable, "stable", &found.stable, &mut settings.stable_folder),
-        ];
-        for (folder, name, found, chosen) in folders {
-            line(ui, name, |ui| {
-                if chosen.is_some() && close_button(ui, 14.0, "Find it automatically").clicked() {
-                    *chosen = None;
-                }
-                if icon_button(ui, icon::FOLDER_OPEN, 18.0, TEXT, "Choose the folder").clicked() {
-                    choose = Some(folder);
-                }
-                let (text, tint) = match found {
-                    Some(path) => (path.display().to_string(), SECONDARY),
-                    None => ("not found".into(), DISABLED),
-                };
-                let label = egui::RichText::new(text).font(regular(12.0)).color(tint);
-                ui.add(egui::Label::new(label).truncate());
+    let close = dialog(ctx, "Settings", 520.0, |ui| {
+        let room = ui.ctx().content_rect().height() - 150.0;
+        egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
+            section(ui, "PLAYFIELD");
+            line(ui, "Background dim", |ui| percent(ui, &mut settings.background_dim));
+            line(ui, "Background blur", |ui| percent(ui, &mut settings.background_blur));
+            line(ui, "Playfield border", |ui| _ = switch(ui, &mut settings.show_border));
+            line(ui, "Analysis panels", |ui| _ = switch(ui, &mut settings.show_panels));
+            section(ui, "AUDIO");
+            line(ui, "Volume", |ui| percent(ui, &mut settings.volume));
+            line(ui, "Delay the song", |ui| {
+                ui.add(egui::Slider::new(&mut settings.audio_offset, -150..=150).suffix(" ms"));
             });
-        }
+            section(ui, "PLAYS");
+            line(ui, "Open replays when they are exported", |ui| _ = switch(ui, &mut settings.open_exports));
+            section(ui, "OSU! FOLDERS");
+            choose = folders(ui, settings, problems);
+        });
     });
     (close, choose)
+}
+
+fn folders(ui: &mut Ui, settings: &mut Settings, problems: &HashMap<usize, String>) -> Option<Choose> {
+    let mut choose = None;
+    let mut remove = None;
+    for (n, folder) in settings.folders.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.set_min_height(30.0);
+            switch(ui, &mut folder.enabled).on_hover_text("Use this folder");
+            ui.add(egui::TextEdit::singleline(&mut folder.name).desired_width(150.0).char_limit(24));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if close_button(ui, 14.0, "Remove from the list. Nothing is deleted").clicked() {
+                    remove = Some(n);
+                }
+                if icon_button(ui, icon::FOLDER_OPEN, 18.0, TEXT, "Choose another folder").clicked() {
+                    choose = Some(Choose::Change(n));
+                }
+                for (kind, ruleset) in [(ClientKind::Stable, Ruleset::Stable), (ClientKind::Lazer, Ruleset::Lazer)] {
+                    let chip = chip(ui, ruleset.name(), client_colour(ruleset), folder.kind == kind);
+                    let tip = format!("It stores its data like osu!{kind}");
+                    if chip.on_hover_text(tip).clicked() {
+                        folder.kind = kind;
+                    }
+                }
+            });
+        });
+        let (text, tint) = match problems.get(&n).filter(|_| folder.enabled) {
+            Some(problem) => (problem.clone(), Color32::from_rgb(255, 183, 77)),
+            None => (folder.path.display().to_string(), DISABLED),
+        };
+        let label = egui::RichText::new(text).font(regular(12.0)).color(tint);
+        ui.add(egui::Label::new(label).truncate()).on_hover_text(folder.path.display().to_string());
+        ui.add_space(4.0);
+    }
+    if let Some(n) = remove {
+        settings.remove_folder(n);
+    }
+    if ui.button(format!("{}  Add a folder", icon::PLUS)).clicked() {
+        choose = Some(Choose::Add);
+    }
+    choose
 }
 
 pub fn help(ctx: &egui::Context) -> bool {

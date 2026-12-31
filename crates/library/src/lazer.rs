@@ -5,10 +5,12 @@ use crate::{Assets, Client, ClientKind, LibraryError, MapFiles, Score};
 use rewind_core::mods::Mods;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const DATABASE: &str = "client.realm";
 
 pub struct Lazer {
+    name: Arc<str>,
     folder: PathBuf,
 }
 
@@ -23,10 +25,17 @@ pub fn default_folder() -> Option<PathBuf> {
     candidates.into_iter().find(|f| f.exists())
 }
 
+pub(crate) fn is_folder(folder: &Path) -> bool {
+    moved_storage(folder).as_deref().unwrap_or(folder).join(DATABASE).is_file()
+}
+
 impl Lazer {
-    pub fn open(folder: &Path) -> Option<Lazer> {
+    pub fn open(name: Arc<str>, folder: &Path) -> Result<Lazer, LibraryError> {
         let folder = moved_storage(folder).unwrap_or_else(|| folder.to_owned());
-        folder.join(DATABASE).exists().then_some(Lazer { folder })
+        if !folder.join(DATABASE).is_file() {
+            return Err(LibraryError(format!("there is no {DATABASE} in this folder")));
+        }
+        Ok(Lazer { name, folder })
     }
 
     fn database(&self) -> Result<Realm, RealmError> {
@@ -107,6 +116,10 @@ fn count(statistics: &str, name: &str) -> u32 {
 }
 
 impl Client for Lazer {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
     fn kind(&self) -> ClientKind {
         ClientKind::Lazer
     }
@@ -199,6 +212,7 @@ impl Client for Lazer {
                 };
                 out.push(Score {
                     client: ClientKind::Lazer,
+                    source: self.name.clone(),
                     replay,
                     beatmap_md5: text(&maps, map, col(&maps, "MD5Hash")?)?,
                     title: text(&metadata, info, title)?,
@@ -257,7 +271,7 @@ mod tests {
 
     #[test]
     fn hashes_that_are_not_hashes_have_no_path() {
-        let lazer = Lazer { folder: "/osu".into() };
+        let lazer = Lazer { name: "lazer".into(), folder: "/osu".into() };
         assert_eq!(lazer.stored("../../etc/passwd"), None);
         let hash = "ab".repeat(32);
         assert!(lazer.stored(&hash).unwrap().ends_with(format!("files/a/ab/{hash}")));

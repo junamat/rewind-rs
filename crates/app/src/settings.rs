@@ -1,5 +1,6 @@
+use rewind_library::Folder;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -16,8 +17,10 @@ pub struct Settings {
     pub open_exports: bool,
     /// Misses, slider breaks, 50s and 100s on the timeline.
     pub shown_events: [bool; 4],
-    pub lazer_folder: Option<PathBuf>,
-    pub stable_folder: Option<PathBuf>,
+    /// Where to look for plays and beatmaps, in order of preference.
+    pub folders: Vec<Folder>,
+    /// Folders found automatically that the user does not want.
+    pub ignored_folders: Vec<PathBuf>,
 }
 
 impl Default for Settings {
@@ -32,8 +35,8 @@ impl Default for Settings {
             show_panels: true,
             open_exports: true,
             shown_events: [true, true, true, false],
-            lazer_folder: None,
-            stable_folder: None,
+            folders: Vec::new(),
+            ignored_folders: Vec::new(),
         }
     }
 }
@@ -59,7 +62,70 @@ impl Settings {
         }
     }
 
+    /// Adds the official clients that were not in the list yet.
+    pub fn add_found_folders(&mut self, found: Vec<Folder>) {
+        for folder in found {
+            if !self.ignored_folders.contains(&folder.path) {
+                self.add_folder(folder);
+            }
+        }
+    }
+
+    /// Returns whether it was new.
+    pub fn add_folder(&mut self, mut folder: Folder) -> bool {
+        if self.folders.iter().any(|f| f.path == folder.path) {
+            return false;
+        }
+        let name = folder.name.clone();
+        let mut number = 2;
+        while self.folders.iter().any(|f| f.name == folder.name) {
+            folder.name = format!("{name} {number}");
+            number += 1;
+        }
+        self.ignored_folders.retain(|p| *p != folder.path);
+        self.folders.push(folder);
+        true
+    }
+
+    pub fn remove_folder(&mut self, index: usize) {
+        let folder = self.folders.remove(index);
+        self.ignored_folders.push(folder.path);
+    }
+
+    /// Points a folder of the list to another place, unless that one is already in the list.
+    pub fn move_folder(&mut self, index: usize, path: &Path) -> bool {
+        if self.folders.iter().any(|f| f.path == path) {
+            return false;
+        }
+        let Some(folder) = self.folders.get_mut(index) else { return false };
+        // Otherwise it would be found again the next time.
+        self.ignored_folders.push(std::mem::replace(&mut folder.path, path.to_owned()));
+        folder.kind = rewind_library::detect(path).unwrap_or(folder.kind);
+        true
+    }
+
     pub fn effective_volume(&self) -> f32 {
         if self.muted { 0.0 } else { self.volume }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rewind_library::ClientKind;
+
+    #[test]
+    fn found_folders_come_back_only_if_the_user_did_not_remove_them() {
+        let found = || vec![Folder::new(ClientKind::Lazer, "/a".into()), Folder::new(ClientKind::Stable, "/b".into())];
+        let mut settings = Settings::default();
+        settings.add_found_folders(found());
+        settings.remove_folder(0);
+        assert!(settings.move_folder(0, Path::new("/c")));
+        settings.add_found_folders(found());
+        assert_eq!(settings.folders.iter().map(|f| f.path.as_path()).collect::<Vec<_>>(), [Path::new("/c")]);
+
+        assert!(settings.add_folder(Folder::new(ClientKind::Stable, "/b".into())));
+        assert!(!settings.add_folder(Folder::new(ClientKind::Stable, "/b".into())));
+        assert_eq!(settings.folders[1].name, "stable 2");
     }
 }
