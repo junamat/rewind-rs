@@ -30,6 +30,7 @@ A replay analyzer for osu!standard that tells you **why** you missed. It is a re
   when the tapping was. It also says by how much, such as "21% short of the edge" or "38 ms before the note".
 - Shows the keys around each note, aim relative to the direction of the movement, hit errors, slider
   breaks, missed ticks and slider ends, and jumps between misses.
+- Marks misses, slider breaks, 50s and 100s under the timeline. The funnel of the playback bar chooses which.
 
 ## Download
 
@@ -66,8 +67,8 @@ hl.bind("SUPER + R", hl.dsp.exec_cmd("rewind-rs --latest"))
 | Wheel | Move through the replay (`Alt`: zoom the key overlay) |
 | `R` | Switch between the rules of stable and lazer |
 | `F` / `H` / `M` | Hidden / side panel / mute |
-| `Esc` | Library, and back |
-| `L` | Recent plays |
+| `Esc` | Library, and back (also at the top left) |
+| `L` | Recent plays (also at the top left) |
 | `Page Up` / `Page Down` | Newer or older play |
 | `Ctrl+F` | Search in the library |
 | `Ctrl+O` | Open a replay |
