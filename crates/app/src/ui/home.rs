@@ -16,7 +16,6 @@ use rewind_library::{ClientKind, Folder, Score};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const BAR_HEIGHT: f32 = 60.0;
 const ROW: f32 = 58.0;
@@ -196,6 +195,18 @@ impl Home {
             // It was one of the plays that are now hidden.
             self.lines.iter().position(|l| *l == Line::Group(group)).unwrap_or(0)
         });
+    }
+
+    /// Where to click, in a window with the whole list in sight, to see the tries of a map.
+    #[cfg(test)]
+    pub fn place_of_tries(&self) -> Option<egui::Pos2> {
+        let n = self.lines.iter().position(|l| matches!(l, Line::Group(g) if self.groups[*g].len() > 1))?;
+        Some(pos2(300.0, BAR_HEIGHT + self.tops[n] + ROW * 0.5)).filter(|p| p.y < 860.0)
+    }
+
+    #[cfg(test)]
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
     }
 
     pub fn show(
@@ -747,18 +758,4 @@ pub fn ruleset(kind: ClientKind) -> Ruleset {
         ClientKind::Lazer => Ruleset::Lazer,
         ClientKind::Stable => Ruleset::Stable,
     }
-}
-
-pub fn ago(date: i64) -> String {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    let minutes = (now - date).max(0) / 60;
-    let (amount, unit) = match minutes {
-        0 => return "just now".into(),
-        m if m < 60 => (m, "minute"),
-        m if m < 60 * 24 => (m / 60, "hour"),
-        m if m < 60 * 24 * 30 => (m / (60 * 24), "day"),
-        m if m < 60 * 24 * 365 => (m / (60 * 24 * 30), "month"),
-        m => (m / (60 * 24 * 365), "year"),
-    };
-    format!("{amount} {unit}{} ago", if amount == 1 { "" } else { "s" })
 }

@@ -177,6 +177,7 @@ impl App {
     pub fn open(&mut self, path: PathBuf, start: Start, ctx: &egui::Context) {
         self.current = Some(path.clone());
         self.start = start;
+        self.show_recent = false;
         self.wants_latest = false;
         self.arrival = None;
         if let Some(viewer) = &self.viewer {
@@ -378,16 +379,11 @@ impl App {
         // A dialog or a menu that is open takes the key for itself.
         let is_free = self.dialog.is_none() && !egui::Popup::is_any_open(ctx);
         if is_free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
-            self.page = match self.page {
-                Page::Analyzer => {
-                    if let Some(viewer) = &self.viewer {
-                        viewer.clock.pause();
-                    }
-                    Page::Home
-                }
-                Page::Home if self.viewer.is_some() || self.waiting => Page::Analyzer,
-                Page::Home => Page::Home,
-            };
+            match self.page {
+                Page::Analyzer => self.go_home(),
+                Page::Home if self.viewer.is_some() || self.waiting => self.page = Page::Analyzer,
+                Page::Home => {}
+            }
         }
         // The settings leave the play in sight, and it can still be controlled.
         let is_covered = self.dialog == Some(Dialog::Help);
@@ -456,17 +452,27 @@ impl App {
             }
             return;
         }
-        let area = Rect::from_min_max(rect.min, pos2(rect.left() + recent::WIDTH, rect.bottom() - playbar::HEIGHT));
-        let chosen = self.show_recent.then(|| {
-            // It is drawn later but gets the clicks first.
-            let layer =
-                egui::UiBuilder::new().layer_id(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("recent")));
-            let mut above = ui.new_child(layer.max_rect(area));
-            recent::show(&mut above, area, self.home.scores(), self.current.as_deref())
-        });
-        if let Some(path) = chosen.flatten() {
-            self.open(path, Start::Playing, &ctx);
+        self.watch(ui, rect);
+        let area = rect.with_max_y(rect.bottom() - playbar::HEIGHT);
+        match recent::show(&ctx, area, self.home.scores(), self.current.as_deref(), self.show_recent) {
+            Some(recent::Action::Library) => self.go_home(),
+            Some(recent::Action::Toggle) => self.show_recent = !self.show_recent,
+            Some(recent::Action::Open(path)) if self.current.as_ref() == Some(&path) => self.show_recent = false,
+            Some(recent::Action::Open(path)) => self.open(path, Start::Playing, &ctx),
+            None => {}
         }
+    }
+
+    fn go_home(&mut self) {
+        if let Some(viewer) = &self.viewer {
+            viewer.clock.pause();
+        }
+        self.page = Page::Home;
+    }
+
+    /// The analyzer, or a sign that its replay is being read.
+    fn watch(&mut self, ui: &mut Ui, rect: Rect) {
+        let ctx = ui.ctx().clone();
         if self.waiting {
             let spinner = Rect::from_center_size(rect.center(), vec2(48.0, 48.0));
             ui.put(spinner, egui::Spinner::new().size(40.0).color(ACCENT));
@@ -481,8 +487,6 @@ impl App {
             ctx.request_repaint();
         }
         match action {
-            Some(playbar::Action::Library) => self.page = Page::Home,
-            Some(playbar::Action::Recent) => self.show_recent = !self.show_recent,
             Some(playbar::Action::Settings) => self.dialog = Some(Dialog::Settings),
             Some(playbar::Action::Help) => self.dialog = Some(Dialog::Help),
             Some(playbar::Action::Open) => self.pick(&ctx, None),
@@ -492,16 +496,21 @@ impl App {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
-        let close = match self.dialog {
-            Some(Dialog::Settings) => {
-                let (close, choose) = dialogs::settings(ctx, &mut self.settings, &self.problems);
-                if let Some(folder) = choose {
-                    self.pick(ctx, Some(folder));
-                }
-                close
+        let is_open = self.dialog == Some(Dialog::Settings);
+        let shown = slide(ctx, "settings", is_open);
+        if shown > 0.0 {
+            let (close, choose) = dialogs::settings(ctx, &mut self.settings, &self.problems, shown);
+            if let Some(folder) = choose {
+                self.pick(ctx, Some(folder));
             }
+            // After the panel, whose fields use the key to leave them.
+            if is_open && (close || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))) {
+                self.dialog = None;
+            }
+        }
+        let close = match self.dialog {
             Some(Dialog::Help) => dialogs::help(ctx),
-            None => false,
+            _ => false,
         };
         if close {
             self.dialog = None;
@@ -688,15 +697,19 @@ mod tests {
             let (w, h) = s.split_once('x')?;
             Some(vec2(w.parse().ok()?, h.parse().ok()?))
         });
-        let mut harness = Harness::builder().with_size(size.unwrap_or(vec2(1600.0, 900.0))).wgpu().build_eframe(|cc| {
-            cc.egui_ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
-            App::new(cc, Message::Open(replay), channel().1)
-        });
+        let mut harness = Harness::builder()
+            .with_size(size.unwrap_or(vec2(1600.0, 900.0)))
+            .with_step_dt(1.0 / 60.0)
+            .wgpu()
+            .build_eframe(|cc| {
+                cc.egui_ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                App::new(cc, Message::Open(replay), channel().1)
+            });
         settle(&mut harness, |app| app.viewer.as_ref().is_some_and(|v| v.picture.is_some()));
         let shot = |harness: &mut Harness<App>, name: &str| {
-            for _ in 0..12 {
+            for _ in 0..24 {
                 harness.step();
-                std::thread::sleep(Duration::from_millis(15));
+                std::thread::sleep(Duration::from_millis(8));
             }
             harness.render().expect("it can be drawn").save(folder.join(name)).unwrap();
         };
@@ -721,6 +734,16 @@ mod tests {
         if let Some(slider) = slider.or(session.map.objects.iter().find(|o| o.slider().is_some())) {
             harness.state().viewer.as_ref().unwrap().clock.seek(slider.time + slider.duration() * 0.3);
             shot(&mut harness, "slider.png");
+        }
+        let is_hit = |i: &usize| session.fates[*i].head.is_some_and(|(_, hit)| hit);
+        if let Some(i) = (session.map.objects.len() / 3..session.map.objects.len()).find(is_hit) {
+            let map = &session.map;
+            let appearing = map.objects[i].time - map.preempt + map.fade_in * 0.4;
+            let leaving = session.fates[i].head.unwrap().0 + 70.0 * session.rules.rate;
+            for (time, name) in [(appearing, "fade-in.png"), (leaving, "fade-out.png")] {
+                harness.state().viewer.as_ref().unwrap().clock.seek(time);
+                shot(&mut harness, name);
+            }
         }
         let other = match session.ruleset {
             Ruleset::Lazer => Ruleset::Stable,
@@ -781,6 +804,17 @@ mod tests {
         settle(&mut harness, |app| app.home.has_scores());
         std::thread::sleep(Duration::from_millis(1500));
         shot(&mut harness, "home.png");
+        if let Some(place) = harness.state().home.place_of_tries() {
+            let lines = harness.state().home.line_count();
+            press(&mut harness, place);
+            assert!(harness.state().home.line_count() > lines, "one click shows every try");
+            std::thread::sleep(Duration::from_millis(600));
+            let lines = harness.state().home.line_count();
+            shot(&mut harness, "home-tries.png");
+            press(&mut harness, place);
+            assert_eq!(harness.state().home.line_count(), lines, "the second one does not hide them");
+            assert!(harness.state().page == Page::Home);
+        }
         for (size, name) in [(vec2(1100.0, 640.0), "home-small.png"), (vec2(780.0, 500.0), "home-tiny.png")] {
             harness.set_size(size);
             shot(&mut harness, name);
@@ -809,6 +843,45 @@ mod tests {
             harness.key_press(Key::Escape);
             harness.step();
         }
+        harness.state_mut().page = Page::Analyzer;
+        harness.step();
+        let before = harness.state().settings.timeline_marks;
+        press(&mut harness, pos2(1450.0, 856.0));
+        shot(&mut harness, "marks-menu.png");
+        press(&mut harness, pos2(1400.0, 780.0));
+        assert_eq!(harness.state().settings.timeline_marks[3], !before[3]);
+        let hidden = harness.state().viewer.as_ref().unwrap().hidden;
+        shot(&mut harness, "marks-hidden.png");
+        press(&mut harness, pos2(1400.0, 780.0));
+        assert_eq!(harness.state().settings.timeline_marks, before, "the menu stays open");
+        harness.key_press(Key::Escape);
+        harness.step();
+        press(&mut harness, pos2(1406.0, 856.0));
+        assert_ne!(harness.state().viewer.as_ref().unwrap().hidden, hidden);
+        shot(&mut harness, "hidden.png");
+        press(&mut harness, pos2(1406.0, 856.0));
+
+        // The panels slide, so they are somewhere in between for a moment.
+        press(&mut harness, pos2(90.0, 30.0));
+        assert!(harness.state().show_recent);
+        harness.render().expect("it can be drawn").save(folder.join("sliding.png")).unwrap();
+        shot(&mut harness, "recent.png");
+        let time = harness.state().viewer.as_ref().unwrap().clock.now();
+        harness.hover_at(pos2(180.0, 500.0));
+        harness.step();
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -300.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        shot(&mut harness, "recent-scrolled.png");
+        assert_eq!(harness.state().viewer.as_ref().unwrap().clock.now(), time, "only the list moves");
+        press(&mut harness, pos2(90.0, 30.0));
+        assert!(!harness.state().show_recent);
+        press(&mut harness, pos2(30.0, 30.0));
+        assert!(harness.state().page == Page::Home);
         let first = harness.state().home.scores()[0].clone();
         let ctx = harness.ctx.clone();
         let app = harness.state_mut();
@@ -816,6 +889,8 @@ mod tests {
         app.show_recent = true;
         app.arrive(first.replay, format!("{} [{}]", first.title, first.difficulty), Reaction::Load, &ctx);
         assert!(app.arrival.is_some(), "it does not replace what is being watched");
-        shot(&mut harness, "recent.png");
+        shot(&mut harness, "arrival.png");
+        press(&mut harness, pos2(180.0, 90.0));
+        assert!(!harness.state().show_recent, "opening a play closes the panel");
     }
 }

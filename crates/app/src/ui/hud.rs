@@ -1,5 +1,6 @@
 //! What surrounds the playfield and explains what is happening in the replay.
 
+use super::recent;
 use super::theme::*;
 use crate::render::playfield::{GREAT, LEFT, MEH, MISS, OK, RIGHT, outcome_colour};
 use crate::session::Session;
@@ -405,21 +406,23 @@ pub fn lanes(ui: &mut Ui, rect: Rect, viewer: &mut Viewer) -> Response {
     let session = viewer.session.clone();
     let time = viewer.clock.now();
     let rate = session.rules.rate;
+    // What is hit now stays in the middle of the stage, with the buttons of the corner on the left.
+    let (center, reach) = (rect.center().x, rect.width() * 0.5);
+    let rect = rect.with_min_x(rect.left() + recent::BUTTONS);
     let response = ui.interact(rect, ui.scope_id().with("keys"), Sense::click_and_drag());
     ui.painter().rect_filled(rect, 0, Color32::from_rgba_unmultiplied(13, 15, 20, 209));
     ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, Color32::from_white_alpha(18)));
     let half = rect.height() * 0.5;
     let y_of = |side: Side| rect.top() + half * if side == Side::Left { 0.5 } else { 1.5 };
     for (name, side) in [("K1", Side::Left), ("K2", Side::Right)] {
-        let at = pos2(rect.left() + 14.0, y_of(side));
+        let at = pos2(rect.left() + 12.0, y_of(side));
         ui.painter().text(at, Align2::LEFT_CENTER, name, bold(12.0), side_colour(side));
     }
 
-    let names = pos2(rect.left() + 36.0, rect.top());
+    let names = pos2(rect.left() + 40.0, rect.top());
     let painter = ui.painter().with_clip_rect(Rect::from_min_max(names, rect.max));
     let span = viewer.key_window * rate;
-    let center = rect.center().x;
-    let x_of = |t: f64| center + ((t - time) / span) as f32 * rect.width() * 0.5;
+    let x_of = |t: f64| center + ((t - time) / span) as f32 * reach;
     let bar = |from: f64, to: f64, side: Side| {
         let (left, y) = (x_of(from), y_of(side));
         Rect::from_x_y_ranges(left..=x_of(to).max(left + 2.0), y - 11.5..=y + 11.5)
@@ -503,7 +506,7 @@ pub fn lanes(ui: &mut Ui, rect: Rect, viewer: &mut Viewer) -> Response {
     if response.dragged() {
         let moved = response.drag_delta().x as f64;
         viewer.clock.pause();
-        viewer.nudge(-moved / (rect.width() as f64 * 0.5) * span);
+        viewer.nudge(-moved / reach as f64 * span);
     }
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);

@@ -1,5 +1,6 @@
 //! The page where a replay is watched.
 
+use super::theme::slide;
 use super::{hud, playbar};
 use crate::render::gpu::SceneCallback;
 use crate::render::playfield::{self, Options, View};
@@ -20,13 +21,14 @@ pub fn show(
 ) -> Option<playbar::Action> {
     let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - playbar::HEIGHT), rect.max);
     // Narrow windows need the room for the playfield.
-    let side = if settings.show_panels && rect.width() > 960.0 { hud::PANEL_WIDTH } else { 0.0 };
+    let side = hud::PANEL_WIDTH * slide(ui.ctx(), "side", settings.show_panels && rect.width() > 960.0);
     let stage = Rect::from_min_max(rect.min, pos2(rect.right() - side, bar.top()));
     if stage.is_positive() {
         show_stage(ui, stage, viewer, settings, target);
     }
     if side > 0.0 {
-        hud::panel(ui, Rect::from_min_max(stage.right_top(), pos2(rect.right(), bar.top())), viewer);
+        let size = vec2(hud::PANEL_WIDTH, bar.top() - rect.top());
+        hud::panel(ui, Rect::from_min_size(stage.right_top(), size), viewer);
     }
     playbar::show(ui, bar, viewer, settings)
 }

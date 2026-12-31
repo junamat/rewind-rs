@@ -40,15 +40,7 @@ impl Shape {
     ];
 
     fn new(kind: f32, center: Vec2, half: [f32; 2], color: Rgba, params: [f32; 4]) -> Shape {
-        Shape {
-            center: [center.x, center.y],
-            half,
-            direction: [1.0, 0.0],
-            kind,
-            color,
-            color2: color,
-            params,
-        }
+        Shape { center: [center.x, center.y], half, direction: [1.0, 0.0], kind, color, color2: color, params }
     }
 
     fn round(kind: f32, center: Vec2, reach: f32, color: Rgba, params: [f32; 4]) -> Shape {

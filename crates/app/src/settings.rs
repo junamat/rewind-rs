@@ -24,6 +24,8 @@ pub struct Settings {
     pub blur: f32,
     pub show_border: bool,
     pub show_panels: bool,
+    /// Which marks are visible under the graph of the timeline, in the order of `EventKind::ALL`.
+    pub timeline_marks: [bool; 4],
     /// Open replays as soon as they are exported from osu!.
     pub open_exports: bool,
     /// When the player saves the replay of a failed play.
@@ -48,6 +50,7 @@ impl Default for Settings {
             blur: 1.0,
             show_border: true,
             show_panels: true,
+            timeline_marks: [true; 4],
             open_exports: true,
             after_failing: Reaction::Show,
             after_finishing: Reaction::Load,

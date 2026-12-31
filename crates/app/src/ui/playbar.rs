@@ -7,7 +7,8 @@ use crate::session::EventKind;
 use crate::settings::Settings;
 use crate::viewer::Viewer;
 use egui::{
-    Align2, Color32, CursorIcon, PopupCloseBehavior, Pos2, Rect, RectAlign, Sense, Shape, Stroke, Ui, pos2, vec2,
+    Align2, Color32, CursorIcon, PopupCloseBehavior, Pos2, Rect, RectAlign, Sense, Shape, Stroke, StrokeKind, Ui, pos2,
+    vec2,
 };
 
 pub const HEIGHT: f32 = 92.0;
@@ -25,8 +26,6 @@ fn event_colour(kind: EventKind) -> Color32 {
 }
 
 pub enum Action {
-    Library,
-    Recent,
     Open,
     Screenshot,
     Settings,
@@ -38,14 +37,14 @@ pub fn show(ui: &mut Ui, rect: Rect, viewer: &mut Viewer, settings: &mut Setting
     let middle = rect.top() + MIDDLE;
     let at = |x: f32, width: f32| Rect::from_center_size(pos2(x, middle), vec2(width, 44.0));
 
-    if transport(ui, at(rect.left() + 50.0, 36.0), "Previous miss (Q)", Transport::Previous) {
+    if transport(ui, at(rect.left() + 36.0, 38.0), "Previous miss (Q)", Transport::Previous) {
         viewer.jump(-1);
     }
     let play = if viewer.clock.is_playing() { Transport::Pause } else { Transport::Play };
-    if transport(ui, at(rect.left() + 100.0, 48.0), "Play or pause (Space)", play) {
+    if transport(ui, at(rect.left() + 74.0, 38.0), "Play or pause (Space)", play) {
         viewer.toggle();
     }
-    if transport(ui, at(rect.left() + 150.0, 36.0), "Next miss (E)", Transport::Next) {
+    if transport(ui, at(rect.left() + 112.0, 38.0), "Next miss (E)", Transport::Next) {
         viewer.jump(1);
     }
     const GAP: f32 = 24.0;
@@ -55,22 +54,24 @@ pub fn show(ui: &mut Ui, rect: Rect, viewer: &mut Viewer, settings: &mut Setting
     // The room for the time is that of the longest one, so that the graph never moves. All digits are as wide.
     let room = write(precise(end), medium(18.0), TEXT).size().x;
     let time = write(precise(viewer.clock.now().max(0.0)), medium(18.0), TEXT);
-    let left = rect.left() + 163.0 + GAP;
+    let left = rect.left() + 121.0 + GAP;
     let length = write(hud::clock(end), regular(14.0), faded(TEXT, 0.55));
     let right = rect.right();
-    let length_left = right - 144.0 - length.size().x;
+    let length_left = right - 228.0 - length.size().x;
     ui.painter().galley(pos2(left, middle - time.size().y * 0.5), time, TEXT);
     ui.painter().galley(pos2(length_left, middle - length.size().y * 0.5), length, TEXT);
 
     let track = Rect::from_x_y_ranges(left + room + GAP..=length_left - GAP, rect.y_range());
     if track.width() > 40.0 {
-        timeline(ui, track, viewer);
+        timeline(ui, track, viewer, &settings.timeline_marks);
     }
+    hidden_button(ui, Rect::from_x_y_ranges(right - 210.0..=right - 178.0, middle - 12.0..=middle + 12.0), viewer);
     // As tall as the bar, so that their menus touch it.
     let tall = |x: f32, width: f32| Rect::from_x_y_ranges(right - x - width..=right - x, rect.y_range());
-    speed_menu(ui, tall(80.0, 52.0), viewer);
+    marks_menu(ui, tall(128.0, 44.0), viewer, settings);
+    speed_menu(ui, tall(80.0, 48.0), viewer);
     volume_menu(ui, tall(42.0, 36.0), settings);
-    more_menu(ui, tall(0.0, 42.0), viewer, settings)
+    more_menu(ui, tall(0.0, 42.0), settings)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -99,24 +100,25 @@ fn transport(ui: &Ui, rect: Rect, tip: &str, kind: Transport) -> bool {
     };
     match kind {
         Transport::Previous => {
-            bar(-10.0, 4.0, 13.0);
-            triangle(12.0, -6.0, 13.0);
+            bar(-7.5, 3.0, 9.0);
+            triangle(7.5, -5.0, 9.0);
         }
         Transport::Next => {
-            triangle(-12.0, 6.0, 13.0);
-            bar(10.0, 4.0, 13.0);
+            triangle(-7.5, 5.0, 9.0);
+            bar(7.5, 3.0, 9.0);
         }
-        Transport::Play => triangle(-16.0, 16.0, 20.0),
+        // Further to the right than its centre, because the tip weighs less than the flat side.
+        Transport::Play => triangle(-7.0, 11.0, 11.0),
         Transport::Pause => {
-            bar(-8.0, 9.0, 18.0);
-            bar(8.0, 9.0, 18.0);
+            bar(-4.5, 5.0, 10.0);
+            bar(4.5, 5.0, 10.0);
         }
     }
     response.on_hover_text(tip).clicked()
 }
 
 /// How hard the map is along the way, with the mistakes under it.
-fn timeline(ui: &mut Ui, area: Rect, viewer: &mut Viewer) {
+fn timeline(ui: &mut Ui, area: Rect, viewer: &mut Viewer, marks: &[bool; 4]) {
     const HEIGHT: f32 = 38.0;
     let response = ui.interact(area, ui.scope_id().with("timeline"), Sense::click_and_drag());
     let session = viewer.session.clone();
@@ -152,7 +154,7 @@ fn timeline(ui: &mut Ui, area: Rect, viewer: &mut Viewer) {
     }
 
     // The most important events are drawn last, on top.
-    for kind in EventKind::ALL.into_iter().rev() {
+    for (kind, _) in EventKind::ALL.into_iter().zip(marks).rev().filter(|(_, visible)| **visible) {
         let (top, height) =
             if matches!(kind, EventKind::Miss | EventKind::SliderBreak) { (4.0, 22.0) } else { (8.0, 13.0) };
         let mut last = f32::NEG_INFINITY;
@@ -189,6 +191,56 @@ fn time_bubble(ui: &Ui, center: Pos2, text: &str) {
     let rect = Rect::from_center_size(center, text.size() + vec2(14.0, 8.0));
     painter.rect_filled(rect, 0, SELECTED);
     painter.galley(rect.center() - text.size() * 0.5, text, TEXT);
+}
+
+/// Hidden is not a filter: it changes how the notes look.
+fn hidden_button(ui: &Ui, rect: Rect, viewer: &mut Viewer) {
+    let response = ui.interact(rect.expand2(vec2(0.0, 10.0)), ui.scope_id().with("hidden"), Sense::click());
+    let ink = if viewer.hidden {
+        ui.painter().rect_filled(rect, 0, Color32::from_rgb(255, 204, 34));
+        BACKGROUND
+    } else {
+        let tint = if response.hovered() { SECONDARY } else { OUTLINE };
+        ui.painter().rect_stroke(rect, 0, Stroke::new(2.0, tint), StrokeKind::Inside);
+        if response.hovered() { TEXT } else { SECONDARY }
+    };
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "HD", bold(14.0), ink);
+    let response = response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Hidden (F)");
+    if response.clicked() {
+        viewer.hidden = !viewer.hidden;
+    }
+}
+
+/// Chooses what is marked under the graph.
+fn marks_menu(ui: &mut Ui, rect: Rect, viewer: &Viewer, settings: &mut Settings) {
+    let button = menu_button(ui, rect, "marks");
+    let c = pos2(rect.center().x, rect.top() + MIDDLE);
+    let at = |points: &[(f32, f32)]| points.iter().map(|&(x, y)| c + vec2(x, y)).collect::<Vec<_>>();
+    if settings.timeline_marks.contains(&false) {
+        let cone = at(&[(-10.0, -9.0), (10.0, -9.0), (2.5, 0.0), (-2.5, 0.0)]);
+        let spout = at(&[(-2.5, -0.5), (2.5, -0.5), (2.5, 10.0), (-2.5, 7.0)]);
+        for part in [cone, spout] {
+            ui.painter().add(Shape::convex_polygon(part, TEXT, Stroke::NONE));
+        }
+    }
+    let outline = at(&[(-10.0, -9.0), (10.0, -9.0), (2.5, 0.0), (2.5, 10.0), (-2.5, 7.0), (-2.5, 0.0)]);
+    ui.painter().add(Shape::closed_line(outline, Stroke::new(2.0, TEXT)));
+    let button = button.on_hover_text("What the timeline shows");
+    menu(&button, RectAlign::TOP, 280.0, PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        menu_title(ui, "On the timeline");
+        for (kind, visible) in EventKind::ALL.into_iter().zip(&mut settings.timeline_marks) {
+            let name = match kind {
+                EventKind::Miss => "Misses",
+                EventKind::SliderBreak => "Slider breaks",
+                EventKind::Meh => "50s",
+                EventKind::Ok => "100s",
+            };
+            let count = viewer.session.events.iter().filter(|e| e.kind == kind).count();
+            if menu_mark(ui, *visible, event_colour(kind), name, count) {
+                *visible = !*visible;
+            }
+        }
+    });
 }
 
 fn speed_label(speed: f64) -> String {
@@ -243,7 +295,7 @@ fn volume_menu(ui: &mut Ui, rect: Rect, settings: &mut Settings) {
     });
 }
 
-fn more_menu(ui: &mut Ui, rect: Rect, viewer: &mut Viewer, settings: &mut Settings) -> Option<Action> {
+fn more_menu(ui: &mut Ui, rect: Rect, settings: &mut Settings) -> Option<Action> {
     let mut action = None;
     let button = dots_button(ui, rect, rect.top() + MIDDLE);
     menu(&button, RectAlign::TOP_END, 280.0, PopupCloseBehavior::CloseOnClick, |ui| {
@@ -252,14 +304,9 @@ fn more_menu(ui: &mut Ui, rect: Rect, viewer: &mut Viewer, settings: &mut Settin
                 action = Some(does);
             }
         };
-        act(ui, "Library", "Esc", Action::Library);
-        act(ui, "Recent plays", "L", Action::Recent);
         act(ui, "Open .osr", "Ctrl+O", Action::Open);
         act(ui, "Save a screenshot", "", Action::Screenshot);
         menu_line(ui);
-        if menu_item(ui, Some(viewer.hidden), "Hidden", "F") {
-            viewer.hidden = !viewer.hidden;
-        }
         if menu_item(ui, Some(settings.show_panels), "Side panel", "H") {
             settings.show_panels = !settings.show_panels;
         }

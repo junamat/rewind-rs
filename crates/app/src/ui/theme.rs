@@ -17,6 +17,8 @@ pub const BAR: Color32 = Color32::from_rgb(15, 17, 22);
 pub const LINE: Color32 = Color32::from_rgb(44, 49, 64);
 /// Menus, and controls that hold several choices.
 pub const RAISED: Color32 = Color32::from_rgb(38, 43, 56);
+/// The outline of what is off, and scroll bars.
+pub const OUTLINE: Color32 = Color32::from_rgb(107, 114, 136);
 /// The choice of a menu, and controls that are off.
 pub const OFF: Color32 = Color32::from_rgb(58, 65, 83);
 /// Parts of a graph or a picture that are not there yet.
@@ -134,6 +136,14 @@ pub fn install(ctx: &egui::Context) {
     });
 }
 
+/// How much of a side panel is in sight, from 0 to 1. It slows down as it arrives, and leaves faster and
+/// faster. It has to be asked on every frame, also while the panel is closed.
+pub fn slide(ctx: &egui::Context, panel: &str, open: bool) -> f32 {
+    let time = if open { 0.18 } else { 0.14 };
+    let left = 1.0 - ctx.animate_bool_with_time(egui::Id::unique("slide").with(panel), open, time);
+    1.0 - left.powi(3)
+}
+
 /// An icon without a frame, which gets a square behind it under the pointer.
 pub fn icon_button(ui: &mut Ui, glyph: &str, size: f32, tint: Color32, tooltip: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size + 14.0), Sense::click());
@@ -207,22 +217,30 @@ const MENU_PAD: f32 = 20.0;
 
 /// A line of a menu, with the key that does the same. What can be turned on has a box.
 pub fn menu_item(ui: &mut Ui, on: Option<bool>, label: &str, shortcut: &str) -> bool {
+    menu_entry(ui, on.map(|on| (on, if on { TEXT } else { OUTLINE })), label, TEXT, shortcut)
+}
+
+/// A line of a menu for something that is drawn in a colour, with how many there are.
+pub fn menu_mark(ui: &mut Ui, on: bool, tint: Color32, label: &str, count: usize) -> bool {
+    menu_entry(ui, Some((on, tint)), label, if on { TEXT } else { SECONDARY }, &count.to_string())
+}
+
+fn menu_entry(ui: &mut Ui, mark: Option<(bool, Color32)>, label: &str, ink: Color32, note: &str) -> bool {
     let (rect, response) = menu_row(ui, 40.0, Color32::TRANSPARENT);
     let painter = ui.painter();
     let mut x = rect.left() + MENU_PAD;
-    if let Some(on) = on {
+    if let Some((on, tint)) = mark {
         let place = Rect::from_center_size(pos2(x + 8.0, rect.center().y), Vec2::splat(16.0));
         if on {
-            painter.rect_filled(place, 0, TEXT);
+            painter.rect_filled(place, 0, tint);
         } else {
-            let stroke = Stroke::new(2.0, Color32::from_rgb(107, 114, 136));
-            painter.rect_stroke(place, 0, stroke, egui::StrokeKind::Inside);
+            painter.rect_stroke(place, 0, Stroke::new(2.0, tint), egui::StrokeKind::Inside);
         }
         x += 28.0;
     }
-    painter.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, label, regular(15.0), TEXT);
+    painter.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, label, regular(15.0), ink);
     let end = pos2(rect.right() - MENU_PAD, rect.center().y);
-    painter.text(end, Align2::RIGHT_CENTER, shortcut, regular(13.0), SECONDARY);
+    painter.text(end, Align2::RIGHT_CENTER, note, regular(13.0), SECONDARY);
     response.clicked()
 }
 

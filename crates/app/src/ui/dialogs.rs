@@ -50,15 +50,20 @@ pub enum Choose {
 const PAD: f32 = 24.0;
 
 /// Covers the right side and nothing else, so that changes to the picture are seen at once.
-/// Returns whether to close it, and what to choose a folder for, if anything.
+/// `shown` tells how much of it is in sight. Returns whether to close it, and what to choose a folder for,
+/// if anything.
 pub fn settings(
     ctx: &egui::Context,
     settings: &mut Settings,
     problems: &HashMap<usize, String>,
+    shown: f32,
 ) -> (bool, Option<Choose>) {
     let screen = ctx.content_rect();
-    let rect = screen.with_min_x(screen.right() - screen.width().min(580.0));
-    let area = egui::Area::new(egui::Id::unique("settings")).fixed_pos(rect.min).constrain(false);
+    let width = screen.width().min(580.0);
+    let rect = Rect::from_min_size(pos2(screen.right() - width * shown, screen.top()), vec2(width, screen.height()));
+    // Above the panels of the analyzer.
+    let area = egui::Area::new(egui::Id::unique("settings")).order(egui::Order::Foreground);
+    let area = area.fixed_pos(rect.min).constrain(false).fade_in(false);
     let output = area.show(ctx, |ui| {
         ui.set_min_size(rect.size());
         // Nothing under the panel gets the clicks.
@@ -79,9 +84,7 @@ pub fn settings(
             egui::ScrollArea::vertical().auto_shrink(false).show(&mut list, |ui| options(ui, settings, problems));
         (close, choose.inner)
     });
-    let (close, choose) = output.inner;
-    let escape = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-    (close || escape, choose)
+    output.inner
 }
 
 fn options(ui: &mut Ui, settings: &mut Settings, problems: &HashMap<usize, String>) -> Option<Choose> {
