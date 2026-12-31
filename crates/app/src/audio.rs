@@ -229,7 +229,11 @@ impl Player {
                 stretcher.fill(&mut buffer, target, state.speed, state.pitch, volume);
                 for (frame, value) in out.chunks_exact_mut(channels).zip(&buffer) {
                     for (channel, sample) in frame.iter_mut().enumerate() {
-                        let v = if channels == 1 { (value[0] + value[1]) * 0.5 } else { *value.get(channel).unwrap_or(&0.0) };
+                        let v = if channels == 1 {
+                            (value[0] + value[1]) * 0.5
+                        } else {
+                            *value.get(channel).unwrap_or(&0.0)
+                        };
                         *sample = T::from_sample(v);
                     }
                 }

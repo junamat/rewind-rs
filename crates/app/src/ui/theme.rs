@@ -84,6 +84,8 @@ pub fn install(ctx: &egui::Context) {
         visuals.override_text_color = Some(TEXT);
         visuals.selection.bg_fill = faded(PRIMARY, 0.35);
         visuals.selection.stroke = Stroke::new(1.0, PRIMARY);
+        visuals.handle_shape = egui::style::HandleShape::Circle;
+        visuals.slider_trailing_fill = true;
         let widgets = &mut visuals.widgets;
         for w in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
             w.corner_radius = CornerRadius::same(4);
@@ -131,6 +133,16 @@ pub fn paint_icon_button(ui: &Ui, rect: Rect, response: &Response, glyph: &str, 
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
+}
+
+/// Like [`icon_button`], with a thin cross, which the icon font only has inside of a box.
+pub fn close_button(ui: &mut Ui, size: f32, tooltip: &str) -> Response {
+    let response = icon_button(ui, "", size, SECONDARY, tooltip);
+    let (center, arm) = (response.rect.center(), size * 0.32);
+    let stroke = Stroke::new(1.8, SECONDARY);
+    ui.painter().line_segment([center - vec2(arm, arm), center + vec2(arm, arm)], stroke);
+    ui.painter().line_segment([center - vec2(arm, -arm), center + vec2(arm, -arm)], stroke);
+    response
 }
 
 /// Material's contained button.
@@ -183,7 +195,11 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
     let off = Color32::from_rgb(90, 90, 90);
     ui.painter().rect_filled(track, 7, off.lerp_to_gamma(faded(PRIMARY, 0.5), t));
     let x = egui::lerp(track.left() + 7.0..=track.right() - 7.0, t);
-    ui.painter().circle_filled(pos2(x, rect.center().y), 10.0, Color32::from_rgb(224, 224, 224).lerp_to_gamma(PRIMARY, t));
+    ui.painter().circle_filled(
+        pos2(x, rect.center().y),
+        10.0,
+        Color32::from_rgb(224, 224, 224).lerp_to_gamma(PRIMARY, t),
+    );
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -197,26 +213,25 @@ pub fn elided(painter: &Painter, text: &str, font: FontId, colour: Color32, widt
     painter.layout_job(job)
 }
 
-/// Colour that osu! gives to each group of mods.
-pub fn mod_colour(acronym: &str) -> Color32 {
-    match acronym {
-        "HR" | "HD" | "DT" | "NC" | "FL" | "SD" | "PF" | "BL" | "ST" | "AC" => Color32::from_rgb(255, 102, 102),
-        "EZ" | "NF" | "HT" | "DC" => Color32::from_rgb(178, 255, 102),
-        "RX" | "AP" | "SO" | "AT" | "CN" => Color32::from_rgb(102, 204, 255),
-        _ => Color32::from_rgb(140, 102, 255),
-    }
+/// Colour of the mod that changes the play the most.
+fn mods_colour(mods: &rewind_core::mods::Mods) -> Color32 {
+    let colours = [
+        ("EZ", Color32::from_rgb(126, 217, 87)),
+        ("DT", Color32::from_rgb(169, 139, 255)),
+        ("NC", Color32::from_rgb(169, 139, 255)),
+        ("HT", Color32::from_rgb(159, 179, 200)),
+        ("DC", Color32::from_rgb(159, 179, 200)),
+        ("HR", Color32::from_rgb(255, 90, 90)),
+        ("HD", Color32::from_rgb(255, 204, 34)),
+    ];
+    colours.into_iter().find(|(acronym, _)| mods.has(acronym)).map_or(TEXT, |(_, c)| c)
 }
 
-/// Draws mod badges from left to right and returns where they end.
-pub fn mod_badges(painter: &Painter, mods: &rewind_core::mods::Mods, left: f32, y: f32) -> f32 {
-    let mut x = left;
-    for m in &mods.0 {
-        let tint = mod_colour(&m.acronym);
-        let text = painter.layout_no_wrap(m.acronym.clone(), medium(11.0), Color32::from_rgb(20, 20, 24));
-        let rect = Rect::from_min_size(pos2(x, y - 8.0), vec2(text.size().x + 10.0, 16.0));
-        painter.rect_filled(rect, 4, tint);
-        painter.galley(rect.center() - text.size() * 0.5, text, Color32::BLACK);
-        x = rect.right() + 4.0;
+/// Writes mods like osu! does, as in `+HDDT`, and returns where the text ends.
+pub fn mod_text(painter: &Painter, mods: &rewind_core::mods::Mods, left: f32, y: f32, size: f32) -> f32 {
+    if mods.0.is_empty() {
+        return left;
     }
-    x
+    let text = mods.0.iter().fold("+".to_owned(), |text, m| text + &m.acronym);
+    painter.text(pos2(left, y), Align2::LEFT_CENTER, text, medium(size), mods_colour(mods)).right()
 }

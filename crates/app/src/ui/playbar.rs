@@ -98,7 +98,7 @@ fn event_chips(ui: &mut Ui, viewer: &Viewer, settings: &mut Settings) {
     for i in (0..4).rev() {
         let kind = EventKind::ALL[i];
         let count = viewer.event_counts[i];
-        let label = format!("{} · {count}", names[i]);
+        let label = format!("{} {count}", names[i]);
         let tip = format!("{} on the timeline, and where the arrows jump to", tips[i]);
         if chip(ui, &label, event_colour(kind), settings.shown_events[i]).on_hover_text(tip).clicked() {
             settings.shown_events[i] = !settings.shown_events[i];

@@ -72,7 +72,8 @@ pub struct Options {
 }
 
 pub fn draw(scene: &mut Scene, session: &Session, view: View, time: f64, options: &Options) {
-    let painter = Painter { session, view, time, rate: session.rules.rate, options, radius: session.map.radius * view.scale };
+    let painter =
+        Painter { session, view, time, rate: session.rules.rate, options, radius: session.map.radius * view.scale };
     if options.show_border {
         let size = vec2(PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT) * view.scale;
         let half = [size.x * 0.5, size.y * 0.5];
@@ -89,8 +90,8 @@ pub fn draw(scene: &mut Scene, session: &Session, view: View, time: f64, options
     for i in around {
         painter.judgement(scene, i);
     }
-    painter.miss(scene);
     painter.cursor(scene);
+    painter.miss(scene);
 }
 
 struct Painter<'a> {
@@ -169,15 +170,7 @@ impl Painter<'_> {
         }
     }
 
-    fn circle_piece(
-        &self,
-        scene: &mut Scene,
-        center: Vec2,
-        radius: f32,
-        colour: [f32; 3],
-        opacity: f32,
-        flash: f32,
-    ) {
+    fn circle_piece(&self, scene: &mut Scene, center: Vec2, radius: f32, colour: [f32; 3], opacity: f32, flash: f32) {
         scene.add(Shape::glow(center, radius * 1.45, 1.6, alpha(colour, 0.32 * opacity)));
         scene.add(Shape::disc(center, radius, alpha(WHITE, opacity)));
         let ring = blend(colour, WHITE, 0.08);
@@ -253,9 +246,9 @@ impl Painter<'_> {
                 }
                 CheckpointKind::Repeat => {
                     let shown_from = checkpoint.time - slider.span_duration * 2.0;
-                    let is_next_here = slider.checkpoints[..c]
-                        .iter()
-                        .all(|o| o.kind != CheckpointKind::Repeat || self.time >= o.time || o.span % 2 != checkpoint.span % 2);
+                    let is_next_here = slider.checkpoints[..c].iter().all(|o| {
+                        o.kind != CheckpointKind::Repeat || self.time >= o.time || o.span % 2 != checkpoint.span % 2
+                    });
                     if is_next_here && (checkpoint.span < 2 || self.time >= shown_from) {
                         self.reverse_arrow(scene, object, slider, checkpoint.span, position, colour, opacity);
                     }
@@ -279,7 +272,7 @@ impl Painter<'_> {
         colour: [f32; 3],
         opacity: f32,
     ) {
-        let (at, before) = if span % 2 == 0 { (1.0, 0.97) } else { (0.0, 0.03) };
+        let (at, before) = if span.is_multiple_of(2) { (1.0, 0.97) } else { (0.0, 0.03) };
         let back = slider.path.position_at(before) - slider.path.position_at(at);
         let direction = back.direction().unwrap_or(vec2(1.0, 0.0));
         let beat = ((self.time - object.time) / (300.0 * self.rate)).rem_euclid(1.0) as f32;
@@ -294,7 +287,13 @@ impl Painter<'_> {
         let last = changes.partition_point(|c| c.0 <= self.time).checked_sub(1).map(|n| changes[n]);
         let (since, tracking) = last.unwrap_or((object.time, false));
         let t = ease_out(progress(self.time, since, 120.0 * self.rate));
-        let shown = if tracking { t } else if last.is_some() { 1.0 - t } else { 0.0 };
+        let shown = if tracking {
+            t
+        } else if last.is_some() {
+            1.0 - t
+        } else {
+            0.0
+        };
         if shown > 0.0 {
             let radius = self.radius * (1.0 + (FOLLOW_SCALE - 1.0) * shown);
             let lost = if tracking { blend(colour, WHITE, 0.35) } else { rgb(MISS) };
@@ -360,7 +359,7 @@ impl Painter<'_> {
             let edge = note + direction * self.radius;
             scene.add(Shape::line(edge, cursor, 2.0, alpha(colour, 0.35 * shown), alpha(colour, 0.9 * shown)));
         }
-        let arm = (self.radius * 0.24).max(6.0);
+        let arm = (self.radius * 0.28).max(7.0);
         scene.add(Shape::cross(cursor, arm, arm * 0.75, [0.0, 0.0, 0.0, 0.55 * shown]));
         scene.add(Shape::cross(cursor, arm, arm * 0.42, alpha(colour, shown)));
     }

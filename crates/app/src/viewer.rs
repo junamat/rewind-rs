@@ -127,12 +127,8 @@ impl Viewer {
 }
 
 fn keys(session: &Session) -> Vec<Key> {
-    let all = [
-        ("K1", true, Buttons::K1),
-        ("K2", false, Buttons::K2),
-        ("M1", true, Buttons::M1),
-        ("M2", false, Buttons::M2),
-    ];
+    let all =
+        [("K1", true, Buttons::K1), ("K2", false, Buttons::K2), ("M1", true, Buttons::M1), ("M2", false, Buttons::M2)];
     let mut keys: Vec<Key> = all
         .into_iter()
         .map(|(name, left, mask)| {

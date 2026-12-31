@@ -102,10 +102,7 @@ impl ScoreTimeline {
     }
 
     pub fn at(&self, time: f64) -> Points {
-        self.times
-            .partition_point(|&t| t <= time)
-            .checked_sub(1)
-            .map_or_else(Points::default, |i| self.points[i])
+        self.times.partition_point(|&t| t <= time).checked_sub(1).map_or_else(Points::default, |i| self.points[i])
     }
 
     pub fn last(&self) -> Points {
@@ -389,9 +386,9 @@ fn legacy_spin_bonus(map: &Playable, object: usize, count: u32) -> u32 {
     let od = map.difficulty.od as f64;
     let per_second = crate::math::difficulty_range(od, 3.0, 5.0, 7.5);
     let required = (map.objects[object].duration() / 1000.0 * per_second) as u32 + 3;
-    if count > required && (count - required) % 2 == 0 {
+    if count > required && (count - required).is_multiple_of(2) {
         1100
-    } else if count > 1 && count % 2 == 0 {
+    } else if count > 1 && count.is_multiple_of(2) {
         100
     } else {
         0
@@ -526,11 +523,8 @@ fn difficulty_multiplier(map: &Beatmap) -> i32 {
     let ms = |t: f64| t.round_ties_even() as i64;
     let breaks: i64 = map.breaks.iter().map(|&(start, end)| ms(end) - ms(start)).sum();
     let drain = (ms(last.time) - ms(first.time) - breaks) / 1000;
-    let density = if drain == 0 {
-        16.0
-    } else {
-        ((map.objects.len() as f64 / drain as f64 * 8.0) as f32).clamp(0.0, 16.0)
-    };
+    let density =
+        if drain == 0 { 16.0 } else { ((map.objects.len() as f64 / drain as f64 * 8.0) as f32).clamp(0.0, 16.0) };
     let d = &map.difficulty;
     ((d.hp as f64 + d.od as f64 + d.cs as f64 + density as f64) / 38.0 * 5.0).round_ties_even() as i32
 }
@@ -544,8 +538,20 @@ fn legacy_multiplier(mods: &Mods, v2: bool) -> f64 {
             "EZ" => 0.5,
             "HT" | "DC" => 0.3,
             "HD" => 1.06,
-            "HR" => if v2 { 1.10 } else { 1.06 },
-            "DT" | "NC" => if v2 { 1.20 } else { 1.12 },
+            "HR" => {
+                if v2 {
+                    1.10
+                } else {
+                    1.06
+                }
+            }
+            "DT" | "NC" => {
+                if v2 {
+                    1.20
+                } else {
+                    1.12
+                }
+            }
             "FL" => 1.12,
             "SO" => 0.9,
             "RX" | "AP" => 0.0,
@@ -628,7 +634,13 @@ fn current_multiplier(m: &Mod, mods: &Mods, original: &Difficulty) -> f64 {
                 * change("approach_rate", original.ar))
             .max(0.1)
         }
-        "CL" => if flag(m, "classic_note_lock", true) { 0.985 } else { 0.96 },
+        "CL" => {
+            if flag(m, "classic_note_lock", true) {
+                0.985
+            } else {
+                0.96
+            }
+        }
         "RD" | "AD" => 0.7,
         "RX" | "AP" | "AS" => 0.1,
         "SO" => 0.95,

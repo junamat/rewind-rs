@@ -19,7 +19,13 @@ fn heading(painter: &Painter, at: Pos2, text: &str) {
 
 fn signed(value: f64) -> String {
     let rounded = value.round() as i64;
-    if rounded > 0 { format!("+{rounded}") } else if rounded < 0 { format!("−{}", -rounded) } else { "0".into() }
+    if rounded > 0 {
+        format!("+{rounded}")
+    } else if rounded < 0 {
+        format!("−{}", -rounded)
+    } else {
+        "0".into()
+    }
 }
 
 /// Song, player and running totals. Returns the height it used.
@@ -50,11 +56,11 @@ pub fn stats(ui: &mut Ui, at: Pos2, viewer: &Viewer) -> f32 {
     let mut y = rect.top() + 12.0;
     painter.galley(pos2(left, y), elided(painter, &session.title, medium(15.0), TEXT, width), TEXT);
     y += 20.0;
-    let subtitle = format!("{} · {}", session.difficulty_name, session.artist);
+    let subtitle = format!("[{}]  {}", session.difficulty_name, session.artist);
     painter.galley(pos2(left, y), elided(painter, &subtitle, regular(12.0), SECONDARY, width), SECONDARY);
     y += 29.0;
-    let badges = mod_badges(painter, &replay.mods, left, y);
-    let x = if badges > left { badges + 4.0 } else { left };
+    let badges = mod_text(painter, &replay.mods, left, y, 13.0);
+    let x = if badges > left { badges + 8.0 } else { left };
     let player = elided(painter, &replay.player, medium(13.0), PRIMARY, right - x);
     painter.galley(pos2(x, y - player.size().y * 0.5), player, PRIMARY);
 
@@ -78,9 +84,11 @@ pub fn stats(ui: &mut Ui, at: Pos2, viewer: &Viewer) -> f32 {
     }
     let stored = ["great", "ok", "meh", "miss"].map(|name| replay.count(name) as u32);
     let simulated = [last.great, last.ok, last.meh, last.miss];
-    let rows = [("Now", [now.great, now.ok, now.meh, now.miss], TEXT), ("Simulation", simulated, SECONDARY), (
-        "Replay", stored, SECONDARY,
-    )];
+    let rows = [
+        ("Now", [now.great, now.ok, now.meh, now.miss], TEXT),
+        ("Simulation", simulated, SECONDARY),
+        ("Replay", stored, SECONDARY),
+    ];
     for (name, counts, tint) in rows {
         y += 18.0;
         painter.text(pos2(left, y), Align2::LEFT_CENTER, name, regular(12.0), DISABLED);
@@ -105,7 +113,7 @@ pub fn stats(ui: &mut Ui, at: Pos2, viewer: &Viewer) -> f32 {
         ("Slider breaks", now.slider_breaks.to_string()),
         ("Missed ticks", now.ticks_missed.to_string()),
         ("Missed slider ends", now.tails_missed.to_string()),
-        ("CS · AR · OD", format!("{} · {} · {}", short(d.cs), short(d.ar), short(d.od))),
+        ("CS / AR / OD", format!("{} / {} / {}", short(d.cs), short(d.ar), short(d.od))),
         ("Note lock", if session.rules.classic_note_lock { "stable".into() } else { "lazer".into() }),
     ];
     y -= 2.0;
@@ -186,7 +194,7 @@ pub fn aim(ui: &mut Ui, at: Pos2, viewer: &Viewer) -> f32 {
     let mean = session.analysis.mean_aim(time);
     let text = mean.map_or("no notes yet".into(), |m| {
         let along = if m.along >= 0.0 { "overaim" } else { "underaim" };
-        format!("{along} {:.0}% · sideways {:.0}%", m.along.abs() * 100.0, m.across.abs() * 100.0)
+        format!("{along} {:.0}%   sideways {:.0}%", m.along.abs() * 100.0, m.across.abs() * 100.0)
     });
     if let Some(m) = mean {
         let position = center + vec2(m.across, -m.along) * radius;
@@ -275,7 +283,7 @@ pub fn miss_details(ui: &Ui, at: Pos2, session: &Session, miss: &Miss) -> f32 {
 
     let along = if miss.aim.along >= 0.0 { "over" } else { "under" };
     let across = if miss.aim.across >= 0.0 { "right" } else { "left" };
-    let aim = format!("{:.0}% {along} · {:.0}% {across}", miss.aim.along.abs() * 100.0, miss.aim.across.abs() * 100.0);
+    let aim = format!("{:.0}% {along}, {:.0}% {across}", miss.aim.along.abs() * 100.0, miss.aim.across.abs() * 100.0);
     let tap = miss.press.map_or("none".into(), |p| {
         let error = session.sim.presses[p].time - session.map.objects[miss.object].time;
         format!("{} ms", signed(error / session.rules.rate))
@@ -290,13 +298,14 @@ pub fn miss_details(ui: &Ui, at: Pos2, session: &Session, miss: &Miss) -> f32 {
 }
 
 /// The name of the miss next to the cursor.
-pub fn miss_label(painter: &Painter, at: Pos2, bounds: Rect, miss: &Miss, opacity: f32) {
+/// It goes to the side that is further from the note.
+pub fn miss_label(painter: &Painter, at: Pos2, note: Pos2, bounds: Rect, miss: &Miss, opacity: f32) {
     let text = painter.layout_no_wrap(miss.cause.label().into(), medium(15.0), faded(TEXT, opacity));
     let size = text.size() + vec2(20.0, 10.0);
-    let mut rect = Rect::from_min_size(at + vec2(16.0, -size.y * 0.5), size);
-    if rect.right() > bounds.right() {
-        rect = Rect::from_min_size(at - vec2(16.0 + size.x, size.y * 0.5), size);
-    }
+    let right = Rect::from_min_size(at + vec2(18.0, -size.y * 0.5), size);
+    let left = Rect::from_min_size(at - vec2(18.0 + size.x, size.y * 0.5), size);
+    let wants_left = at.x < note.x - 4.0;
+    let rect = if (wants_left && left.left() > bounds.left()) || right.right() > bounds.right() { left } else { right };
     let tint = colour(MISS);
     let fill = Color32::from_rgb(58, 18, 22).gamma_multiply(0.92 * opacity);
     painter.rect(rect, 6, fill, Stroke::new(1.0, faded(tint, 0.8 * opacity)), StrokeKind::Inside);
@@ -311,14 +320,18 @@ pub fn keys_overlay(ui: &mut Ui, rect: Rect, viewer: &mut Viewer) -> Response {
     glass(ui.painter(), rect);
     let response = ui.interact(rect, ui.scope_id().with("keys"), Sense::click_and_drag());
 
-    let lanes = Rect::from_min_max(pos2(rect.left() + 34.0, rect.top() + 20.0), pos2(rect.right() - 10.0, rect.bottom() - 16.0));
+    let lanes = Rect::from_min_max(
+        pos2(rect.left() + 34.0, rect.top() + 20.0),
+        pos2(rect.right() - 10.0, rect.bottom() - 16.0),
+    );
     let painter = ui.painter().with_clip_rect(Rect::from_x_y_ranges(lanes.x_range(), rect.y_range()));
     let span = viewer.key_window * rate;
     let x_of = |t: f64| lanes.center().x + ((t - time) / span) as f32 * lanes.width() * 0.5;
     let half = lanes.height() * 0.5;
 
     // Ruler, in real milliseconds.
-    let step = [10.0, 20.0, 50.0, 100.0, 200.0, 500.0].into_iter().find(|s| viewer.key_window / s <= 8.0).unwrap_or(500.0);
+    let step =
+        [10.0, 20.0, 50.0, 100.0, 200.0, 500.0].into_iter().find(|s| viewer.key_window / s <= 8.0).unwrap_or(500.0);
     let marks = (viewer.key_window / step) as i32;
     for m in -marks..=marks {
         let x = x_of(time + m as f64 * step * rate);
@@ -344,7 +357,10 @@ pub fn keys_overlay(ui: &mut Ui, rect: Rect, viewer: &mut Viewer) -> Response {
     for press in presses[first..last].iter().filter(|p| p.release > time - span) {
         let (row, tint) = if press.side == Side::Left { (0.5, colour(LEFT)) } else { (1.5, colour(RIGHT)) };
         let y = lanes.top() + half * row;
-        let bar = Rect::from_x_y_ranges(x_of(press.time)..=x_of(press.release).max(x_of(press.time) + 2.0), y - half * 0.5 + 4.0..=y + half * 0.5 - 4.0);
+        let bar = Rect::from_x_y_ranges(
+            x_of(press.time)..=x_of(press.release).max(x_of(press.time) + 2.0),
+            y - half * 0.5 + 4.0..=y + half * 0.5 - 4.0,
+        );
         let past = Rect::from_x_y_ranges(bar.left()..=bar.right().min(lanes.center().x), bar.y_range());
         painter.rect_filled(bar, 3, faded(tint, 0.28));
         if past.is_positive() {
@@ -380,7 +396,11 @@ pub fn keys_overlay(ui: &mut Ui, rect: Rect, viewer: &mut Viewer) -> Response {
     let center = lanes.center().x;
     painter.vline(center, rect.top() + 5.0..=lanes.bottom() + 3.0, Stroke::new(2.0, TEXT));
     painter.add(Shape::convex_polygon(
-        vec![pos2(center - 5.0, rect.top() + 2.0), pos2(center + 5.0, rect.top() + 2.0), pos2(center, rect.top() + 8.0)],
+        vec![
+            pos2(center - 5.0, rect.top() + 2.0),
+            pos2(center + 5.0, rect.top() + 2.0),
+            pos2(center, rect.top() + 8.0),
+        ],
         TEXT,
         Stroke::NONE,
     ));
@@ -444,7 +464,13 @@ pub fn key_counters(ui: &Ui, corner: Pos2, viewer: &Viewer) {
         let rect = Rect::from_min_size(min, vec2(SIZE, SIZE)).shrink(held * 1.5);
         let tint = colour(if key.left { LEFT } else { RIGHT });
         glass(painter, rect);
-        painter.rect(rect, RADIUS, faded(tint, held * 0.75), Stroke::new(1.5, faded(tint, 0.35 + held * 0.65)), StrokeKind::Inside);
+        painter.rect(
+            rect,
+            RADIUS,
+            faded(tint, held * 0.75),
+            Stroke::new(1.5, faded(tint, 0.35 + held * 0.65)),
+            StrokeKind::Inside,
+        );
         let ink = tint.lerp_to_gamma(Color32::from_rgb(20, 20, 20), held);
         painter.text(rect.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, key.name, medium(13.0), ink);
         let ink = TEXT.lerp_to_gamma(Color32::from_rgb(20, 20, 20), held);

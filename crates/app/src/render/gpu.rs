@@ -260,13 +260,7 @@ impl Renderer {
         }
     }
 
-    fn draw(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        scene: &Scene,
-    ) {
+    fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, scene: &Scene) {
         if self.canvas.as_ref().is_none_or(|c| c.size != scene.size) {
             self.canvas = Some(self.new_canvas(device, scene.size));
         }

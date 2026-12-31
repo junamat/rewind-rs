@@ -282,10 +282,10 @@ impl Context<'_> {
             let to_next = next.pos - note.pos;
             let away = press.pos - note.pos;
             let along = |direction: Option<Vec2>| away.dot(direction.unwrap_or_default()) / away.length();
-            // When both movements go the same way, being ahead is plain overaim.
+            // When both movements go about the same way, being ahead is plain overaim.
             if to_next.length() > self.map.radius
                 && along(to_next.direction()) > 0.7
-                && along(to_next.direction()) > along(self.approach(i, press.time))
+                && along(to_next.direction()) > along(self.approach(i, press.time)) + 0.3
             {
                 return Cause::EarlyAim;
             }
@@ -459,6 +459,22 @@ mod tests {
         assert_eq!(tap_at(345.0, 105.0), [(1, Cause::Overaim)]);
         assert_eq!(tap_at(250.0, 95.0), [(1, Cause::Underaim)]);
         assert_eq!(tap_at(305.0, 50.0), [(1, Cause::Sideways)]);
+    }
+
+    #[test]
+    fn going_too_far_in_a_straight_line_is_overaim_even_if_the_next_note_is_there() {
+        let map = MAP.replace("300,300,1600", "500,120,1600");
+        let frames = [
+            (0.0, 100.0, 100.0, false, false),
+            (1000.0, 100.0, 100.0, true, false),
+            (1050.0, 100.0, 100.0, false, false),
+            (1290.0, 325.0, 102.0, false, false),
+            (1300.0, 345.0, 105.0, false, true),
+            (1350.0, 420.0, 115.0, false, false),
+            (1600.0, 500.0, 120.0, true, false),
+            (1900.0, 500.0, 120.0, false, false),
+        ];
+        assert_eq!(causes_on(&map, &frames, Mods::default()), [(1, Cause::Overaim)]);
     }
 
     #[test]

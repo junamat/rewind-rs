@@ -29,7 +29,9 @@ pub fn atlas() -> Atlas {
         let id = font.glyph_id(char::from(b'0' + digit as u8));
         let left = digit * CELL[0];
         let x = left as f32 + (CELL[0] as f32 - scaled.h_advance(id)) * 0.5;
-        let Some(outline) = font.outline_glyph(id.with_scale_and_position(HEIGHT, point(x, baseline))) else { continue };
+        let Some(outline) = font.outline_glyph(id.with_scale_and_position(HEIGHT, point(x, baseline))) else {
+            continue;
+        };
         let bounds = outline.px_bounds();
         outline.draw(|dx, dy, coverage| {
             let (x, y) = (bounds.min.x as i32 + dx as i32, bounds.min.y as i32 + dy as i32);

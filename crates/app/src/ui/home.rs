@@ -159,18 +159,19 @@ impl Home {
         let painter = ui.painter();
         painter.rect_filled(rect, RADIUS, PAPER.lerp_to_gamma(RAISED, hover));
 
+        let picture = Rect::from_min_size(rect.min, vec2(ROW * 2.0, ROW));
+        let corners = egui::CornerRadius { nw: RADIUS, sw: RADIUS, ne: 0, se: 0 };
+        painter.rect_filled(picture, corners, Color32::from_rgb(38, 38, 42));
+        painter.text(picture.center(), Align2::CENTER_CENTER, icon::MUSIC_NOTES, icons(24.0), Color32::from_gray(74));
         if let Some(path) = &score.background {
-            let picture = Rect::from_min_size(rect.min, vec2(ROW * 2.0, ROW));
             match self.textures.get_mut(path) {
                 Some(texture) => {
                     texture.last_used = self.frame;
                     if let Some(handle) = &texture.handle {
-                        let corners = egui::CornerRadius { nw: RADIUS, sw: RADIUS, ne: 0, se: 0 };
                         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
                         let tint = Color32::from_gray((165.0 + 60.0 * hover) as u8);
-                        painter.add(
-                            egui::epaint::RectShape::filled(picture, corners, tint).with_texture(handle.id(), uv),
-                        );
+                        painter
+                            .add(egui::epaint::RectShape::filled(picture, corners, tint).with_texture(handle.id(), uv));
                     }
                 }
                 None => {
@@ -186,24 +187,36 @@ impl Home {
         let width = numbers - left - 16.0;
         let title = elided(painter, &score.title, medium(16.0), TEXT, width);
         painter.galley(pos2(left, rect.top() + 11.0), title, TEXT);
-        let stars = score.stars.map_or(String::new(), |s| format!("{} {s:.2} · ", icon::STAR));
-        let detail = elided(painter, &format!("{stars}{} · {}", score.difficulty, score.artist), regular(13.0), SECONDARY, width);
+        let stars = score.stars.map_or(String::new(), |s| format!("{} {s:.2}   ", icon::STAR));
+        let detail = elided(
+            painter,
+            &format!("{stars}[{}]   {}", score.difficulty, score.artist),
+            regular(13.0),
+            SECONDARY,
+            width,
+        );
         painter.galley(pos2(left, rect.top() + 32.0), detail, SECONDARY);
-        let detail = format!("{} · {} · osu!{}", score.player, ago(score.date), score.client);
+        let detail = format!("{}   {}   osu!{}", score.player, ago(score.date), score.client);
         let detail = elided(painter, &detail, regular(12.0), DISABLED, width);
         painter.galley(pos2(left, rect.top() + 51.0), detail, DISABLED);
 
         let y = rect.center().y;
         let accuracy = format!("{:.2}%", score.accuracy * 100.0);
         painter.text(pos2(right, y - 9.0), Align2::RIGHT_CENTER, accuracy, medium(20.0), TEXT);
-        painter.text(pos2(right, y + 13.0), Align2::RIGHT_CENTER, format!("{}x", score.max_combo), regular(13.0), SECONDARY);
+        painter.text(
+            pos2(right, y + 13.0),
+            Align2::RIGHT_CENTER,
+            format!("{}x", score.max_combo),
+            regular(13.0),
+            SECONDARY,
+        );
         let (text, tint) = match score.misses {
             0 => ("no miss".to_owned(), Color32::from_rgb(129, 199, 132)),
             1 => ("1 miss".to_owned(), colour(MISS)),
             n => (format!("{n} misses"), colour(MISS)),
         };
         painter.text(pos2(right - 96.0, y), Align2::RIGHT_CENTER, text, medium(14.0), tint);
-        mod_badges(painter, &score.mods, numbers, y);
+        mod_text(painter, &score.mods, numbers, y, 15.0);
 
         if response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);

@@ -13,7 +13,7 @@ fn dialog(ctx: &egui::Context, title: &str, width: f32, contents: impl FnOnce(&m
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(title).font(medium(20.0)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                close = icon_button(ui, icon::X, 18.0, SECONDARY, "Close").clicked();
+                close = close_button(ui, 18.0, "Close").clicked();
             });
         });
         ui.add_space(8.0);
@@ -78,7 +78,7 @@ pub fn settings(ctx: &egui::Context, settings: &mut Settings, found: &Found) -> 
         ];
         for (folder, name, found, chosen) in folders {
             line(ui, name, |ui| {
-                if chosen.is_some() && icon_button(ui, icon::X, 14.0, SECONDARY, "Find it automatically").clicked() {
+                if chosen.is_some() && close_button(ui, 14.0, "Find it automatically").clicked() {
                     *chosen = None;
                 }
                 if icon_button(ui, icon::FOLDER_OPEN, 18.0, TEXT, "Choose the folder").clicked() {

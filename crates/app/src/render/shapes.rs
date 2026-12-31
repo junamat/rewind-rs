@@ -1,9 +1,9 @@
 //! What a frame is made of, in pixels. Nothing here touches the GPU.
 
 use bytemuck::{Pod, Zeroable};
+use egui_wgpu::wgpu;
 use rewind_core::math::Vec2;
 use std::ops::Range;
-use egui_wgpu::wgpu;
 use std::sync::Arc;
 
 pub type Rgba = [f32; 4];
@@ -83,8 +83,7 @@ impl Shape {
         let half = from.distance(to) * 0.5;
         let direction = (to - from).direction().unwrap_or(Vec2 { x: 1.0, y: 0.0 });
         let reach = width * 0.5 + 1.0;
-        let shape =
-            Shape::new(3.0, from.lerp(to, 0.5), [half + reach, reach], start, [half, width * 0.5, 0.0, 0.0]);
+        let shape = Shape::new(3.0, from.lerp(to, 0.5), [half + reach, reach], start, [half, width * 0.5, 0.0, 0.0]);
         Shape { color2: end, direction: [direction.x, direction.y], ..shape }
     }
 

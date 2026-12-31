@@ -47,7 +47,8 @@ fn show_canvas(ui: &mut Ui, canvas: Rect, viewer: &mut Viewer, settings: &Settin
         pos2(canvas.right() - side - EDGE, canvas.bottom() - EDGE),
     );
     let keys = Rect::from_min_size(middle.min, vec2(middle.width(), KEYS_HEIGHT));
-    let field = Rect::from_min_max(pos2(middle.left(), keys.bottom() + 6.0), pos2(middle.right(), middle.bottom() - 40.0));
+    let field =
+        Rect::from_min_max(pos2(middle.left(), keys.bottom() + 6.0), pos2(middle.right(), middle.bottom() - 40.0));
 
     let size = [(canvas.width() * ppp).round().max(1.0) as u32, (canvas.height() * ppp).round().max(1.0) as u32];
     let to_pixels = |p: Pos2| Vec2 { x: (p.x - canvas.left()) * ppp, y: (p.y - canvas.top()) * ppp };
@@ -66,11 +67,14 @@ fn show_canvas(ui: &mut Ui, canvas: Rect, viewer: &mut Viewer, settings: &Settin
 
     let miss = session.miss_at(time);
     if let Some(miss) = miss {
-        let p = view.at(miss.cursor);
-        let at = canvas.min + vec2(p.x, p.y) / ppp;
+        let on_screen = |p: Vec2| {
+            let p = view.at(p);
+            canvas.min + vec2(p.x, p.y) / ppp
+        };
+        let (at, note) = (on_screen(miss.cursor), on_screen(session.map.objects[miss.object].pos));
         let since = (time - session.moment(miss)) / session.rules.rate;
         let opacity = 1.0 - ((since - 450.0) / 250.0).clamp(0.0, 1.0) as f32;
-        hud::miss_label(ui.painter(), at, canvas.shrink(8.0), miss, opacity);
+        hud::miss_label(ui.painter(), at, note, canvas.shrink(8.0), miss, opacity);
     }
 
     let on_keys = hud::keys_overlay(ui, keys, viewer);

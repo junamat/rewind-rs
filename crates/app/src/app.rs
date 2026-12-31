@@ -198,7 +198,7 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::O)) {
             self.pick(ctx, None);
         }
-        let dropped = ctx.input(|i| i.raw.dropped_files.iter().next().map(|f| f.path().to_owned()));
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
         if let Some(path) = dropped {
             self.open(path, ctx);
         }
@@ -306,9 +306,8 @@ impl App {
     fn dialogs(&mut self, ctx: &egui::Context) {
         let close = match self.dialog {
             Some(Dialog::Settings) => {
-                let folder = |kind| {
-                    self.library.clients.iter().find(|c| c.kind() == kind).map(|c| c.folder().to_owned())
-                };
+                let folder =
+                    |kind| self.library.clients.iter().find(|c| c.kind() == kind).map(|c| c.folder().to_owned());
                 let found = Found { lazer: folder(ClientKind::Lazer), stable: folder(ClientKind::Stable) };
                 let (close, choose) = dialogs::settings(ctx, &mut self.settings, &found);
                 if let Some(folder) = choose {
@@ -440,13 +439,10 @@ mod tests {
             let (w, h) = s.split_once('x')?;
             Some(vec2(w.parse().ok()?, h.parse().ok()?))
         });
-        let mut harness = Harness::builder()
-            .with_size(size.unwrap_or(vec2(1440.0, 860.0)))
-            .wgpu()
-            .build_eframe(|cc| {
-                cc.egui_ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
-                App::new(cc, Some(replay))
-            });
+        let mut harness = Harness::builder().with_size(size.unwrap_or(vec2(1440.0, 860.0))).wgpu().build_eframe(|cc| {
+            cc.egui_ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+            App::new(cc, Some(replay))
+        });
         settle(&mut harness, |app| app.viewer.as_ref().is_some_and(|v| v.picture.is_some()));
         let shot = |harness: &mut Harness<App>, name: &str| {
             for _ in 0..12 {
