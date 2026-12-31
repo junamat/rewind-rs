@@ -25,7 +25,15 @@ fn dialog(ctx: &egui::Context, title: &str, width: f32, contents: impl FnOnce(&m
             });
         });
         ui.add_space(8.0);
-        contents(ui);
+        always_show_scroll_bar(ui);
+        // Low windows cannot show everything at once.
+        let room = ctx.content_rect().height() - 120.0;
+        let area = egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).auto_shrink([false, true]);
+        area.show(ui, |ui| {
+            // Beside the scroll bar, not under it.
+            ui.set_max_width(width - 16.0);
+            contents(ui);
+        });
         close
     });
     modal.inner || modal.should_close()

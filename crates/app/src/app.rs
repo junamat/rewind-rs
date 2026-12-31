@@ -867,6 +867,9 @@ mod tests {
         harness.state_mut().panel = None;
         harness.state_mut().shows_help = true;
         shot(&mut harness, "help.png");
+        harness.set_size(vec2(1100.0, 640.0));
+        shot(&mut harness, "help-small.png");
+        harness.set_size(vec2(1600.0, 900.0));
         harness.state_mut().shows_help = false;
         harness.state_mut().page = Page::Home;
         settle(&mut harness, |app| app.home.has_scores());
