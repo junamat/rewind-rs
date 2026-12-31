@@ -162,7 +162,7 @@ fn folders(ui: &mut Ui, settings: &mut Settings, problems: &HashMap<usize, Strin
             ClientKind::Lazer => (Ruleset::Lazer, ClientKind::Stable),
             ClientKind::Stable => (Ruleset::Stable, ClientKind::Lazer),
         };
-        client_block(ui.painter(), block, ruleset, 32.0);
+        client_block(ui.painter(), block, ruleset, 22.0);
         let client = ui.interact(block, ui.scope_id().with(("client", n)), Sense::click());
         hover_square(ui, block, &client);
         let tip = format!("It stores its data like osu!{}. Click if it is like osu!{other}", folder.kind);

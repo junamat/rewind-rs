@@ -29,6 +29,10 @@ pub const ACCENT: Color32 = Color32::from_rgb(255, 102, 171);
 pub const ACCENT_INK: Color32 = Color32::from_rgb(43, 7, 25);
 pub const WARNING: Color32 = Color32::from_rgb(255, 139, 61);
 
+/// The lettering of osu!lazer and osu!stable.
+const QUICKSAND_BOLD: &[u8] = include_bytes!("../../fonts/Quicksand-Bold.ttf");
+const UBUNTU_BOLD: &[u8] = include_bytes!("../../fonts/Ubuntu-Bold.ttf");
+
 /// Animation time of hover effects, in seconds.
 const HOVER: f32 = 0.12;
 
@@ -69,6 +73,8 @@ pub fn install(ctx: &egui::Context) {
     add("roboto", damascene_fonts_roboto::ROBOTO_REGULAR);
     add("roboto-medium", damascene_fonts_roboto::ROBOTO_MEDIUM);
     add("roboto-bold", damascene_fonts_roboto::ROBOTO_BOLD);
+    add("quicksand", QUICKSAND_BOLD);
+    add("ubuntu", UBUNTU_BOLD);
     fonts.font_data.insert("phosphor".into(), Arc::new(egui_phosphor::Variant::Fill.font_data()));
     // The built-in fonts stay as a fallback for characters that Roboto lacks.
     let mut fallback = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
@@ -76,9 +82,9 @@ pub fn install(ctx: &egui::Context) {
     let family = |first: &str| std::iter::once(first.to_owned()).chain(fallback.iter().cloned()).collect::<Vec<_>>();
     fonts.families.insert(FontFamily::Proportional, family("roboto"));
     fonts.families.insert(FontFamily::Name("medium".into()), family("roboto-medium"));
-    for name in ["bold", "lazer", "stable"] {
-        fonts.families.insert(FontFamily::Name(name.into()), family("roboto-bold"));
-    }
+    fonts.families.insert(FontFamily::Name("bold".into()), family("roboto-bold"));
+    fonts.families.insert(FontFamily::Name("lazer".into()), family("quicksand"));
+    fonts.families.insert(FontFamily::Name("stable".into()), family("ubuntu"));
     fonts.families.insert(FontFamily::Name("icons".into()), vec!["phosphor".into()]);
     ctx.set_fonts(fonts);
 
@@ -343,17 +349,56 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// The letter of a client on its colour.
-pub fn client_block(painter: &Painter, rect: Rect, ruleset: Ruleset, size: f32) {
-    let (letter, ink, size) = match ruleset {
-        Ruleset::Lazer => ("L", ACCENT_INK, size),
-        Ruleset::Stable => ("S", Color32::from_rgb(4, 28, 48), size * 0.88),
+/// The letter of a client on its colour. Both letters are as tall for the same `height`.
+pub fn client_block(painter: &Painter, rect: Rect, ruleset: Ruleset, height: f32) {
+    let ink = match ruleset {
+        Ruleset::Lazer => ACCENT_INK,
+        Ruleset::Stable => Color32::from_rgb(4, 28, 48),
     };
     painter.rect_filled(rect, 0, client_colour(ruleset));
-    // Centred by its shape, because fonts leave room below for letters that go under the line.
-    let text = painter.layout_no_wrap(letter.into(), brand(ruleset, size), ink);
-    let place = rect.center() - text.mesh_bounds.center().to_vec2();
-    painter.galley(place, text, ink);
+    // Text in egui is made bolder to be read on dark colours, which leaves jagged edges on these ones. A
+    // picture with exactly the pixels that it takes on the screen has none.
+    let ppp = painter.pixels_per_point();
+    let pixels = (height * ppp).round().max(1.0) as u32;
+    let id = egui::Id::unique("letter").with((ruleset.name(), pixels));
+    let known = painter.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id));
+    let texture = known.unwrap_or_else(|| {
+        let texture = painter.ctx().load_texture("letter", letter(ruleset, pixels), egui::TextureOptions::NEAREST);
+        painter.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
+        texture
+    });
+    let size = texture.resolution_vec2();
+    let corner = ((rect.center().to_vec2() * ppp - size * 0.5).round() / ppp).to_pos2();
+    let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    painter.image(texture.id(), Rect::from_min_size(corner, size / ppp), whole, ink);
+}
+
+/// Draws the letter of a client in white, `height` pixels tall from its highest to its lowest point.
+fn letter(ruleset: Ruleset, height: u32) -> egui::ColorImage {
+    use ab_glyph::{Font, FontRef, point};
+    let (bytes, letter) = match ruleset {
+        Ruleset::Lazer => (QUICKSAND_BOLD, 'L'),
+        Ruleset::Stable => (UBUNTU_BOLD, 'S'),
+    };
+    let font = FontRef::try_from_slice(bytes).expect("the font is built in");
+    let id = font.glyph_id(letter);
+    let bounds = font.outline(id).expect("every font has capital letters").bounds;
+    let (left, right) = (bounds.min.x.min(bounds.max.x), bounds.min.x.max(bounds.max.x));
+    let (low, high) = (bounds.min.y.min(bounds.max.y), bounds.min.y.max(bounds.max.y));
+    let scale = height as f32 / (high - low);
+    let size = [((right - left) * scale).ceil() as usize, height as usize];
+    let glyph = id.with_scale_and_position(scale * font.height_unscaled(), point(-left * scale, high * scale));
+    let mut pixels = vec![Color32::TRANSPARENT; size[0] * size[1]];
+    let outline = font.outline_glyph(glyph).expect("it has an outline");
+    let start = outline.px_bounds().min;
+    outline.draw(|x, y, coverage| {
+        let (x, y) = (start.x as i32 + x as i32, start.y as i32 + y as i32);
+        if (0..size[0] as i32).contains(&x) && (0..size[1] as i32).contains(&y) {
+            let alpha = (coverage.clamp(0.0, 1.0) * 255.0).round() as u8;
+            pixels[y as usize * size[0] + x as usize] = Color32::from_white_alpha(alpha);
+        }
+    });
+    egui::ColorImage::new(size, pixels)
 }
 
 /// Shortens a line of text so that it fits a width.
@@ -392,4 +437,22 @@ pub fn mod_text(painter: &Painter, mods: &rewind_core::mods::Mods, left: f32, y:
     }
     let text = mods.0.iter().fold("+".to_owned(), |text, m| text + &m.acronym);
     painter.text(pos2(left, y), Align2::LEFT_CENTER, text, bold(size), mods_colour(mods)).right()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_letters_are_as_tall() {
+        for height in [22, 42, 61] {
+            for ruleset in [Ruleset::Lazer, Ruleset::Stable] {
+                let image = letter(ruleset, height);
+                let [width, rows] = image.resolution();
+                let has_ink = |row: usize| image.pixels()[row * width..][..width].iter().any(|p| p.a() > 60);
+                assert_eq!(rows, height as usize);
+                assert!(has_ink(0) && has_ink(rows - 1), "{} at {height}", ruleset.name());
+            }
+        }
+    }
 }

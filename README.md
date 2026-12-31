@@ -106,5 +106,7 @@ finds plays and beatmaps on the computer; `app` is the interface, with egui and 
 
 - [abstrakt8/rewind](https://github.com/abstrakt8/rewind) (MIT), whose design and ideas this follows.
 - [ppy/osu](https://github.com/ppy/osu) (MIT), the source of the rules and formulas.
+- [Quicksand](https://github.com/andrew-paglinawan/QuicksandFamily) (SIL Open Font License) and Ubuntu
+  (Ubuntu Font Licence), the lettering of lazer and stable. Their licences are in `crates/app/fonts`.
 
 This project is not affiliated with osu! or ppy. MIT licensed.

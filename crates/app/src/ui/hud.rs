@@ -80,7 +80,7 @@ pub fn panel(ui: &mut Ui, rect: Rect, viewer: &mut Viewer) {
     let line = Stroke::new(1.0, LINE);
 
     let block = Rect::from_min_size(pos2(rect.right() - 68.0, rect.top()), vec2(68.0, 68.0));
-    client_block(ui.painter(), block, Ruleset::of(&session.replay), 60.0);
+    client_block(ui.painter(), block, Ruleset::of(&session.replay), 42.0);
     names(ui, Rect::from_min_max(rect.min, pos2(block.left(), block.bottom())), &session);
     let small = rect.height() < 640.0;
     let meter = Rect::from_min_size(rect.min + vec2(0.0, 78.0), vec2(rect.width(), if small { 190.0 } else { 240.0 }));

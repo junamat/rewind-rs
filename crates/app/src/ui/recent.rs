@@ -32,7 +32,7 @@ pub fn show(ui: &mut Ui, rect: Rect, scores: &[Score], active: Option<&Path>) ->
                 let painter = ui.painter();
                 painter.rect_filled(rect, 0, fill);
                 let block = Rect::from_min_size(rect.min, vec2(42.0, ROW));
-                client_block(painter, block, ruleset(score.client), 32.0);
+                client_block(painter, block, ruleset(score.client), 22.0);
                 let (left, right) = (block.right() + 14.0, rect.right() - 16.0);
                 let (top, bottom) = (rect.top() + 19.0, rect.bottom() - 18.0);
                 let accuracy = format!("{:.2}%", score.accuracy * 100.0);

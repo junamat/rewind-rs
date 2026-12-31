@@ -460,7 +460,7 @@ impl Home {
             left += 42.0;
         }
         let block = Rect::from_min_size(pos2(left, body.top()), vec2(42.0, body.height()));
-        client_block(ui.painter(), block, ruleset(score.client), 32.0);
+        client_block(ui.painter(), block, ruleset(score.client), 22.0);
         left = block.right();
         if !is_try {
             let picture = Rect::from_min_size(block.right_top(), vec2(112.0, body.height()));
@@ -577,7 +577,7 @@ impl Home {
             painter.image(texture.id(), picture, uv, Color32::WHITE);
         }
         let block = Rect::from_min_size(pos2(rect.right() - 68.0, rect.top()), vec2(68.0, 68.0));
-        client_block(&painter, block, ruleset(score.client), 60.0);
+        client_block(&painter, block, ruleset(score.client), 42.0);
 
         let mut y = picture.bottom() + 20.0;
         let mut job = egui::text::LayoutJob::simple(score.title.clone(), bold(22.0), TEXT, width);
