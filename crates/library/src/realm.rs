@@ -110,7 +110,8 @@ impl Realm {
     }
 
     fn array(&self, at: usize) -> Result<Array<'_>> {
-        let bytes = self.data.get(at..).filter(|_| at >= FILE_HEADER && at.is_multiple_of(8)).ok_or(RealmError::Corrupt)?;
+        let bytes =
+            self.data.get(at..).filter(|_| at >= FILE_HEADER && at.is_multiple_of(8)).ok_or(RealmError::Corrupt)?;
         let header = bytes.get(..ARRAY_HEADER).ok_or(RealmError::Corrupt)?;
         let flags = header[4];
         let len = (header[5] as usize) << 16 | (header[6] as usize) << 8 | header[7] as usize;
