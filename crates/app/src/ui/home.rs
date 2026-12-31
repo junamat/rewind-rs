@@ -368,8 +368,14 @@ impl Home {
                 let place =
                     Rect::from_x_y_ranges(space.x_range(), space.top() + self.tops[n]..=space.top() + self.tops[n + 1]);
                 match self.row(ui, place, n) {
-                    Some(Click::Tries) => toggled = Some(self.lines[n]),
-                    Some(Click::Select) if !opens => self.selected = n,
+                    Some(Click::Tries) => toggled = Some((self.lines[n], None)),
+                    Some(Click::Select) if !opens => {
+                        self.selected = n;
+                        // A second click does not hide them again, because it may be the one that opens the play.
+                        if matches!(self.lines[n], Line::Group(group) if self.groups[group].len() > 1) {
+                            toggled = Some((self.lines[n], Some(true)));
+                        }
+                    }
                     Some(Click::Select | Click::Open) => {
                         self.selected = n;
                         action = self.selected_play().map(|s| Action::Open(s.replay.clone()));
@@ -379,8 +385,8 @@ impl Home {
             }
         });
         self.scroll = output.state.clamped_offset().y;
-        if let Some(line) = toggled {
-            self.expand(line, None);
+        if let Some((line, open)) = toggled {
+            self.expand(line, open);
         }
         self.forget_old_textures();
         action
