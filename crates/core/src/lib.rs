@@ -5,3 +5,4 @@ pub mod math;
 pub mod mods;
 pub mod path;
 pub mod playable;
+pub mod replay;
