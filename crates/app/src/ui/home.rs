@@ -134,6 +134,14 @@ impl Home {
         self.focus_search = true;
     }
 
+    pub fn clear_search(&mut self) {
+        if !self.filter.search.is_empty() {
+            self.filter.search.clear();
+            self.arrange();
+            self.scroll_to_top = true;
+        }
+    }
+
     fn arrange(&mut self) {
         self.groups = plays::arrange(self.scores(), &self.filter, self.column, self.descending);
         self.list_lines();

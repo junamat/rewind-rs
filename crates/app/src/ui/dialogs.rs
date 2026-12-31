@@ -256,7 +256,7 @@ pub fn help(ctx: &egui::Context) -> bool {
         ("R", "Rules of stable or lazer"),
         ("M", "Mute"),
         ("L", "Recent plays"),
-        ("Esc", "Library, and back"),
+        ("Esc", "Library, or clear its search"),
         ("Page Up  /  Page Down", "Newer or older play"),
         ("Ctrl + F", "Search in the library"),
         ("Ctrl + O", "Open a replay"),

@@ -381,8 +381,7 @@ impl App {
         if is_free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             match self.page {
                 Page::Analyzer => self.go_home(),
-                Page::Home if self.viewer.is_some() || self.waiting => self.page = Page::Analyzer,
-                Page::Home => {}
+                Page::Home => self.home.clear_search(),
             }
         }
         // The settings leave the play in sight, and it can still be controlled.
@@ -804,6 +803,25 @@ mod tests {
         settle(&mut harness, |app| app.home.has_scores());
         std::thread::sleep(Duration::from_millis(1500));
         shot(&mut harness, "home.png");
+        // With the cursor in the search field, and after leaving it.
+        let lines = harness.state().home.line_count();
+        for leaves in [false, true] {
+            press(&mut harness, pos2(300.0, 30.0));
+            harness.event(egui::Event::Text("nothing is called like this".into()));
+            harness.step();
+            harness.step();
+            assert_eq!(harness.state().home.line_count(), 0);
+            if leaves {
+                press(&mut harness, pos2(300.0, 700.0));
+                assert!(!harness.ctx.egui_wants_keyboard_input());
+            }
+            for _ in 0..2 {
+                harness.key_press(Key::Escape);
+                harness.step();
+                assert_eq!(harness.state().home.line_count(), lines);
+                assert!(harness.state().page == Page::Home);
+            }
+        }
         if let Some(place) = harness.state().home.place_of_tries() {
             let lines = harness.state().home.line_count();
             press(&mut harness, place);

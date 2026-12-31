@@ -67,7 +67,7 @@ hl.bind("SUPER + R", hl.dsp.exec_cmd("rewind-rs --latest"))
 | Wheel | Move through the replay (`Alt`: zoom the key overlay) |
 | `R` | Switch between the rules of stable and lazer |
 | `F` / `H` / `M` | Hidden / side panel / mute |
-| `Esc` | Library, and back (also at the top left) |
+| `Esc` | Library (also at the top left), or clear its search |
 | `L` | Recent plays (also at the top left) |
 | `Page Up` / `Page Down` | Newer or older play |
 | `Ctrl+F` | Search in the library |
