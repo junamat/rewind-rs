@@ -8,6 +8,7 @@ use crate::math::{PLAYFIELD_HEIGHT, PLAYFIELD_WIDTH, Vec2, vec2};
 use crate::mods::Mods;
 use crate::playable::{CheckpointKind, HitObject, HitWindows, Kind, MISS_WINDOW, Playable, Slider, TAIL_LENIENCY};
 use crate::replay::{Buttons, Frame, Replay};
+use std::collections::HashSet;
 
 /// The follow circle grows to this size while the slider is being tracked.
 pub const FOLLOW_SCALE: f32 = 2.4;
@@ -90,6 +91,27 @@ pub struct Press {
     pub target: PressTarget,
 }
 
+/// Whose rules judge a play.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Ruleset {
+    Lazer,
+    Stable,
+}
+
+impl Ruleset {
+    /// The client that the replay was made in.
+    pub fn of(replay: &Replay) -> Ruleset {
+        if replay.is_lazer() { Ruleset::Lazer } else { Ruleset::Stable }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Ruleset::Lazer => "lazer",
+            Ruleset::Stable => "stable",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Rules {
     pub windows: HitWindows,
@@ -121,6 +143,24 @@ impl Rules {
             rate: mods.rate(),
         }
     }
+
+    /// The rules that would judge the same input in either client. In the replay's own client they
+    /// are the ones it was played with, including the options of osu!lazer's Classic.
+    pub fn under(ruleset: Ruleset, map: &Playable, mods: &Mods, replay: &Replay) -> Rules {
+        if ruleset == Ruleset::of(replay) {
+            return Rules::new(map, mods, replay);
+        }
+        let stable = ruleset == Ruleset::Stable;
+        Rules {
+            windows: map.windows,
+            classic_sliders: stable,
+            classic_note_lock: stable,
+            score_v2: stable && mods.has("SV2"),
+            stable_sliders: stable,
+            tail_gives_combo: true,
+            rate: mods.rate(),
+        }
+    }
 }
 
 /// osu!lazer adopted osu!stable's hit window rounding during 2025.
@@ -143,6 +183,16 @@ pub struct Simulation {
     pub spins: Vec<(f64, usize)>,
     /// Objects from this one on were never reached because the replay ends earlier.
     pub reached: usize,
+}
+
+impl Simulation {
+    /// Judgements that broke the combo inside of a slider that was not a miss, one for each slider.
+    pub fn slider_breaks(&self) -> Vec<usize> {
+        let mut settled: HashSet<usize> =
+            self.judgements.iter().filter(|j| j.outcome == Outcome::Miss).map(|j| j.object).collect();
+        let is_break = |j: &Judgement| j.outcome == Outcome::TickMiss && settled.insert(j.object);
+        self.judgements.iter().map(is_break).enumerate().filter(|(_, b)| *b).map(|(i, _)| i).collect()
+    }
 }
 
 struct State {

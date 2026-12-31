@@ -6,6 +6,7 @@ use crate::render::shapes::Picture;
 use crate::session::{EventKind, Session};
 use rewind_core::analysis::Cause;
 use rewind_core::replay::Buttons;
+use rewind_core::sim::Ruleset;
 use std::sync::Arc;
 
 /// One of the keys that the player used, for the counters.
@@ -60,12 +61,20 @@ impl Viewer {
             clock: Clock::new(start, session.end_time(), mods.rate(), pitch, volume),
             hidden: mods.has("HD"),
             keys: keys(&session),
-            event_counts: EventKind::ALL.map(|k| session.events.iter().filter(|e| e.kind == k).count()),
+            event_counts: count_events(&session),
             session: Arc::new(session),
             audio: None,
             picture: None,
             start,
             key_window: 500.0,
+        }
+    }
+
+    /// Judges the same input with the rules of the other client.
+    pub fn set_ruleset(&mut self, ruleset: Ruleset) {
+        if ruleset != self.session.ruleset {
+            self.session = Arc::new(self.session.under(ruleset));
+            self.event_counts = count_events(&self.session);
         }
     }
 
@@ -124,6 +133,10 @@ impl Viewer {
         self.clock.pause();
         self.clock.seek(time);
     }
+}
+
+pub fn count_events(session: &Session) -> [usize; 4] {
+    EventKind::ALL.map(|k| session.events.iter().filter(|e| e.kind == k).count())
 }
 
 fn keys(session: &Session) -> Vec<Key> {

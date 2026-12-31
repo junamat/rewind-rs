@@ -6,6 +6,7 @@ use crate::session::EventKind;
 use crate::settings::Settings;
 use crate::viewer::Viewer;
 use egui::{Align, Align2, Color32, CursorIcon, Layout, Pos2, Rect, Sense, Shape, Stroke, Ui, UiBuilder, pos2, vec2};
+use rewind_core::sim::Ruleset;
 
 pub const HEIGHT: f32 = 64.0;
 pub const SPEEDS: [f64; 7] = [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0];
@@ -50,7 +51,9 @@ pub fn show(ui: &mut Ui, rect: Rect, viewer: &mut Viewer, settings: &mut Setting
     speed_menu(&mut right, viewer);
     volume_menu(&mut right, settings);
     divider(&mut right);
-    if rect.width() > 860.0 {
+    rules_switch(&mut right, viewer);
+    divider(&mut right);
+    if rect.width() > 940.0 {
         event_chips(&mut right, viewer, settings);
         divider(&mut right);
     }
@@ -89,6 +92,23 @@ pub fn show(ui: &mut Ui, rect: Rect, viewer: &mut Viewer, settings: &mut Setting
 fn divider(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(9.0, 28.0), Sense::hover());
     ui.painter().vline(rect.center().x, rect.y_range(), Stroke::new(1.0, Color32::from_rgb(64, 64, 64)));
+}
+
+/// Chooses which client's rules judge the replay.
+fn rules_switch(ui: &mut Ui, viewer: &mut Viewer) {
+    let original = Ruleset::of(&viewer.session.replay);
+    // The layout goes from right to left.
+    for ruleset in [Ruleset::Lazer, Ruleset::Stable] {
+        let tip = if ruleset == original {
+            format!("Judge with the rules of osu!{}, where it was played (R)", ruleset.name())
+        } else {
+            format!("Judge the same input with the rules of osu!{} (R)", ruleset.name())
+        };
+        let on = viewer.session.ruleset == ruleset;
+        if chip(ui, ruleset.name(), client_colour(ruleset), on).on_hover_text(tip).clicked() {
+            viewer.set_ruleset(ruleset);
+        }
+    }
 }
 
 fn event_chips(ui: &mut Ui, viewer: &Viewer, settings: &mut Settings) {

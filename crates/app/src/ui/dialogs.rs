@@ -97,7 +97,7 @@ pub fn settings(ctx: &egui::Context, settings: &mut Settings, found: &Found) -> 
 }
 
 pub fn help(ctx: &egui::Context) -> bool {
-    const SHORTCUTS: [(&str, &str); 12] = [
+    const SHORTCUTS: [(&str, &str); 13] = [
         ("Space", "Play or pause"),
         ("Q  /  E", "Previous or next event on the timeline"),
         ("A  /  D,  ←  /  →", "One frame back or forward"),
@@ -108,6 +108,7 @@ pub fn help(ctx: &egui::Context) -> bool {
         ("Alt + wheel", "Zoom the key overlay"),
         ("F", "Hidden"),
         ("H", "Analysis panels"),
+        ("R", "Rules of stable or lazer"),
         ("M", "Mute"),
         ("Ctrl + O", "Open a replay"),
     ];

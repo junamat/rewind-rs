@@ -8,7 +8,7 @@ use egui::{
     Align2, Color32, CursorIcon, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 use rewind_core::analysis::{Cause, Miss};
-use rewind_core::sim::{Outcome, Side};
+use rewind_core::sim::{Outcome, Ruleset, Side};
 
 pub const PANEL_WIDTH: f32 = 232.0;
 const PAD: f32 = 14.0;
@@ -35,7 +35,7 @@ pub fn stats(ui: &mut Ui, at: Pos2, viewer: &Viewer) -> f32 {
     let now = session.timeline.at(time);
     let last = session.timeline.last();
     let replay = &session.replay;
-    let lazer = replay.is_lazer();
+    let lazer = session.ruleset == Ruleset::Lazer;
     let unsupported = replay.mods.unsupported();
 
     let mut notes: Vec<(String, Color32)> = Vec::new();
@@ -84,16 +84,21 @@ pub fn stats(ui: &mut Ui, at: Pos2, viewer: &Viewer) -> f32 {
     }
     let stored = ["great", "ok", "meh", "miss"].map(|name| replay.count(name) as u32);
     let simulated = [last.great, last.ok, last.meh, last.miss];
+    let simulation = match (session.is_original(), session.ruleset) {
+        (true, _) => "Simulation",
+        (false, Ruleset::Lazer) => "In lazer",
+        (false, Ruleset::Stable) => "In stable",
+    };
     let rows = [
         ("Now", [now.great, now.ok, now.meh, now.miss], TEXT),
-        ("Simulation", simulated, SECONDARY),
+        (simulation, simulated, SECONDARY),
         ("Replay", stored, SECONDARY),
     ];
     for (name, counts, tint) in rows {
         y += 18.0;
         painter.text(pos2(left, y), Align2::LEFT_CENTER, name, regular(12.0), DISABLED);
         for (i, count) in counts.into_iter().enumerate() {
-            let differs = name == "Simulation" && count != stored[i];
+            let differs = name == simulation && count != stored[i];
             let tint = if differs { Color32::from_rgb(255, 183, 77) } else { tint };
             painter.text(pos2(column(i), y), Align2::CENTER_CENTER, count, medium(12.0), tint);
         }

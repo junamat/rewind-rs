@@ -4,9 +4,10 @@ use rewind_core::analysis::{Analysis, Miss};
 use rewind_core::beatmap::Beatmap;
 use rewind_core::playable::Playable;
 use rewind_core::replay::Replay;
-use rewind_core::sim::{self, Outcome, Part, Rules, Simulation};
+use rewind_core::sim::{self, Outcome, Part, Rules, Ruleset, Simulation};
 use rewind_core::stats::Timeline;
 use rewind_library::{Client, MapFiles};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Things worth jumping to, in order of severity.
@@ -41,6 +42,7 @@ pub struct Fate {
 /// osu!'s colours for beatmaps that do not choose any.
 const DEFAULT_COLOURS: [[u8; 3]; 4] = [[255, 192, 0], [0, 202, 0], [18, 124, 255], [242, 24, 57]];
 
+#[derive(Clone)]
 pub struct Session {
     pub replay: Replay,
     pub title: String,
@@ -48,6 +50,8 @@ pub struct Session {
     pub difficulty_name: String,
     pub map: Playable,
     pub combo_colours: Vec<[u8; 3]>,
+    /// Whose rules judge the replay. It starts as the client it was made in.
+    pub ruleset: Ruleset,
     pub rules: Rules,
     pub sim: Simulation,
     pub timeline: Timeline,
@@ -86,7 +90,7 @@ impl Session {
         let timeline = Timeline::new(&map, &sim, &rules);
         let analysis = Analysis::new(&map, &replay, &sim, &rules);
         Session {
-            events: events(&map, &sim, &analysis),
+            events: events(&sim, &analysis, &map),
             fates: fates(&map, &sim),
             strain: strain(&map),
             longest: map.objects.iter().map(|o| o.duration()).fold(0.0, f64::max),
@@ -100,6 +104,7 @@ impl Session {
             } else {
                 beatmap.combo_colours.clone()
             },
+            ruleset: Ruleset::of(&replay),
             replay,
             map,
             rules,
@@ -107,6 +112,25 @@ impl Session {
             timeline,
             analysis,
         }
+    }
+
+    /// The same input judged with the rules of the given client.
+    pub fn under(&self, ruleset: Ruleset) -> Session {
+        let mut session = self.clone();
+        let (map, replay) = (&self.map, &self.replay);
+        session.ruleset = ruleset;
+        session.rules = Rules::under(ruleset, map, &replay.mods, replay);
+        session.sim = sim::simulate(map, replay, session.rules);
+        session.timeline = Timeline::new(map, &session.sim, &session.rules);
+        session.analysis = Analysis::new(map, replay, &session.sim, &session.rules);
+        session.events = events(&session.sim, &session.analysis, map);
+        session.fates = fates(map, &session.sim);
+        session
+    }
+
+    /// Whether the rules are those of the client that the replay was made in.
+    pub fn is_original(&self) -> bool {
+        self.ruleset == Ruleset::of(&self.replay)
     }
 
     pub fn end_time(&self) -> f64 {
@@ -169,25 +193,29 @@ fn find_beatmap(replay: &Replay, path: &Path, clients: &[Box<dyn Client>]) -> Re
     }))
 }
 
-fn events(map: &Playable, sim: &Simulation, analysis: &Analysis) -> Vec<Event> {
-    let mut events = Vec::new();
-    for miss in &analysis.misses {
-        let time = miss.press.map_or(map.objects[miss.object].time, |p| sim.presses[p].time);
-        events.push((miss.object, Event { time, kind: EventKind::Miss }));
-    }
-    for j in &sim.judgements {
-        let kind = match (j.outcome, j.part) {
-            // Missed heads are already in the list, as misses with a cause.
-            (Outcome::TickMiss, Part::Checkpoint(_)) => EventKind::SliderBreak,
-            (Outcome::Miss, Part::Whole) if map.objects[j.object].is_spinner() => EventKind::Miss,
-            (Outcome::Meh, _) => EventKind::Meh,
-            (Outcome::Ok, _) => EventKind::Ok,
+fn events(sim: &Simulation, analysis: &Analysis, map: &Playable) -> Vec<Event> {
+    // The moment of a missed circle or slider head is the tap that was meant for it.
+    let explained: HashMap<usize, f64> = analysis
+        .misses
+        .iter()
+        .map(|m| (m.object, m.press.map_or(map.objects[m.object].time, |p| sim.presses[p].time)))
+        .collect();
+    let breaks = sim.slider_breaks();
+    let mut events: Vec<Event> = Vec::new();
+    for (n, j) in sim.judgements.iter().enumerate() {
+        let kind = match j.outcome {
+            Outcome::Miss => EventKind::Miss,
+            Outcome::TickMiss if breaks.binary_search(&n).is_ok() => EventKind::SliderBreak,
+            Outcome::Meh => EventKind::Meh,
+            Outcome::Ok => EventKind::Ok,
             _ => continue,
         };
-        events.push((j.object, Event { time: j.time, kind }));
+        let is_tick = matches!(j.part, Part::Checkpoint(_));
+        let time = explained.get(&j.object).copied().filter(|_| !j.outcome.is_hit() && !is_tick).unwrap_or(j.time);
+        events.push(Event { time, kind });
     }
-    events.sort_by(|a, b| a.1.time.total_cmp(&b.1.time));
-    events.into_iter().map(|(_, e)| e).collect()
+    events.sort_by(|a, b| a.time.total_cmp(&b.time));
+    events
 }
 
 fn fates(map: &Playable, sim: &Simulation) -> Vec<Fate> {

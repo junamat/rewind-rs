@@ -8,6 +8,7 @@ use crate::ui::{analyzer, playbar};
 use crate::viewer::Viewer;
 use egui::{Align2, Color32, Key, Rect, Sense, Ui, pos2, vec2};
 use egui_wgpu::wgpu::TextureFormat;
+use rewind_core::sim::Ruleset;
 use rewind_library::ClientKind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
@@ -232,6 +233,10 @@ impl App {
                     Key::Space => viewer.toggle(),
                     Key::F => viewer.hidden = !viewer.hidden,
                     Key::H => self.settings.show_panels = !self.settings.show_panels,
+                    Key::R => viewer.set_ruleset(match viewer.session.ruleset {
+                        Ruleset::Lazer => Ruleset::Stable,
+                        Ruleset::Stable => Ruleset::Lazer,
+                    }),
                     Key::M => self.settings.muted = !self.settings.muted,
                     _ => {}
                 }
@@ -415,6 +420,7 @@ fn write_png(image: &egui::ColorImage, path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::viewer::count_events;
     use egui_kittest::Harness;
 
     fn settle(harness: &mut Harness<App>, mut ready: impl FnMut(&App) -> bool) {
@@ -467,6 +473,20 @@ mod tests {
             harness.state().viewer.as_ref().unwrap().clock.seek(slider.time + slider.duration() * 0.3);
             shot(&mut harness, "slider.png");
         }
+        let other = match session.ruleset {
+            Ruleset::Lazer => Ruleset::Stable,
+            Ruleset::Stable => Ruleset::Lazer,
+        };
+        let started = Instant::now();
+        harness.state_mut().viewer.as_mut().unwrap().set_ruleset(other);
+        println!("judged again in {:?}", started.elapsed());
+        let viewer = harness.state().viewer.as_ref().unwrap();
+        for (session, counts) in [(&session, count_events(&session)), (&viewer.session, viewer.event_counts)] {
+            let t = session.timeline.last();
+            assert_eq!(counts, [t.miss, t.slider_breaks, t.meh, t.ok].map(|n| n as usize));
+        }
+        shot(&mut harness, "other-rules.png");
+        harness.state_mut().viewer.as_mut().unwrap().set_ruleset(session.ruleset);
         harness.state_mut().dialog = Some(Dialog::Settings);
         shot(&mut harness, "settings.png");
         harness.state_mut().dialog = None;

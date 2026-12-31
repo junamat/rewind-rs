@@ -384,15 +384,14 @@ mod tests {
     use crate::math::vec2;
     use crate::mods::Mods;
     use crate::replay::{Buttons, Frame};
-    use crate::sim::simulate;
+    use crate::sim::{Ruleset, simulate};
 
     /// Three circles in an L: (100,100) at 1000, (300,100) at 1300, (300,300) at 1600.
     /// CS 4 gives a radius of about 36.5, OD 5 a last hit window of about 149 ms.
     const MAP: &str = "osu file format v14\n\n[General]\nMode: 0\nStackLeniency: 0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:9\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,300,4,2,0,50,1,0\n\n[HitObjects]\n100,100,1000,5,0,0:0:0:0:\n300,100,1300,1,0,0:0:0:0:\n300,300,1600,1,0,0:0:0:0:\n";
 
     /// Frames as `(time, x, y, left, right)`.
-    fn causes_on(map: &str, frames: &[(f64, f32, f32, bool, bool)], mods: Mods) -> Vec<(usize, Cause)> {
-        let map = Playable::new(&Beatmap::parse(map.as_bytes()).unwrap(), &mods);
+    fn replay(frames: &[(f64, f32, f32, bool, bool)], mods: Mods) -> Replay {
         let frames = frames
             .iter()
             .map(|&(time, x, y, l, r)| Frame {
@@ -401,20 +400,34 @@ mod tests {
                 buttons: Buttons(if l { Buttons::M1 } else { 0 } | if r { Buttons::M2 } else { 0 }),
             })
             .collect();
-        let replay = Replay {
+        Replay {
             version: 30_000_019,
             mode: 0,
             beatmap_md5: String::new(),
             player: String::new(),
             score: 0,
             max_combo: 0,
-            mods: mods.clone(),
+            mods,
             date: 0,
             statistics: Default::default(),
             client_version: "2026.1231.0".into(),
             frames,
-        };
-        let rules = Rules::new(&map, &mods, &replay);
+        }
+    }
+
+    fn causes_on(map: &str, frames: &[(f64, f32, f32, bool, bool)], mods: Mods) -> Vec<(usize, Cause)> {
+        causes_under(None, map, frames, mods)
+    }
+
+    fn causes_under(
+        ruleset: Option<Ruleset>,
+        map: &str,
+        frames: &[(f64, f32, f32, bool, bool)],
+        mods: Mods,
+    ) -> Vec<(usize, Cause)> {
+        let map = Playable::new(&Beatmap::parse(map.as_bytes()).unwrap(), &mods);
+        let replay = replay(frames, mods);
+        let rules = Rules::under(ruleset.unwrap_or(Ruleset::of(&replay)), &map, &replay.mods, &replay);
         let sim = simulate(&map, &replay, rules);
         Analysis::new(&map, &replay, &sim, &rules).misses.iter().map(|m| (m.object, m.cause)).collect()
     }
@@ -549,5 +562,10 @@ mod tests {
         ];
         let found = causes_on(&map, &frames, Mods::default().with_classic());
         assert_eq!(found, [(0, Cause::NoTap), (1, Cause::NoteLock)]);
+
+        // osu!lazer lets the second note go through and misses the first one, for the same input.
+        let under = |ruleset| causes_under(Some(ruleset), &map, &frames, Mods::default());
+        assert_eq!(under(Ruleset::Lazer), [(0, Cause::NoTap)]);
+        assert_eq!(under(Ruleset::Stable), [(0, Cause::NoTap), (1, Cause::NoteLock)]);
     }
 }

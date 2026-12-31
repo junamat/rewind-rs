@@ -21,6 +21,8 @@ A replay analyzer for osu!standard that tells you **why** you missed. It is a re
   | late aim | arrived after the tap | extra tap | second tap for the previous note |
   | | | stuck key | a key was still held from before |
 
+- Judges the same replay with the rules of osu!stable or osu!lazer, starting with those of the client
+  it was played in, to see what note lock or slider rules would have changed.
 - Shows the keys around each note, aim relative to the direction of the movement, hit errors, slider
   breaks, missed ticks and slider ends, and jumps between misses, breaks, 50s and 100s.
 
@@ -40,6 +42,7 @@ It needs a graphics card with Vulkan, or DirectX 12 on Windows.
 | `A` / `D`, `←` / `→` | One frame back or forward (`Ctrl`: 1 ms, `Shift`: 1 s) |
 | `W` / `S`, `↑` / `↓` | Faster or slower |
 | Wheel | Move through the replay (`Alt`: zoom the key overlay) |
+| `R` | Switch between the rules of stable and lazer |
 | `F` / `H` / `M` | Hidden / panels / mute |
 | `Ctrl+O` | Open a replay |
 

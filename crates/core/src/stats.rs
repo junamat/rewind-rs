@@ -61,9 +61,9 @@ pub struct Timeline {
 impl Timeline {
     pub fn new(map: &Playable, sim: &Simulation, rules: &Rules) -> Timeline {
         let mut now = Totals::default();
-        let mut last_broken_slider = None;
+        let breaks = sim.slider_breaks();
         let mut timeline = Timeline::default();
-        for j in &sim.judgements {
+        for (n, j) in sim.judgements.iter().enumerate() {
             let (score, max_score) = match j.outcome {
                 Outcome::Great => (300, 300),
                 Outcome::Ok => (100, 300),
@@ -91,13 +91,12 @@ impl Timeline {
             let affects_combo = gives_combo(map, j.object, j.part, rules);
             if j.outcome.breaks_combo() && affects_combo {
                 now.combo = 0;
-                if j.outcome == Outcome::TickMiss && last_broken_slider != Some(j.object) {
-                    last_broken_slider = Some(j.object);
-                    now.slider_breaks += 1;
-                }
             } else if j.outcome.is_hit() && affects_combo {
                 now.combo += 1;
                 now.max_combo = now.max_combo.max(now.combo);
+            }
+            if breaks.binary_search(&n).is_ok() {
+                now.slider_breaks += 1;
             }
             if let (Some(offset), true) = (j.offset, j.outcome.is_hit()) {
                 let error = offset / rules.rate;

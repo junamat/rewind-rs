@@ -213,6 +213,14 @@ pub fn elided(painter: &Painter, text: &str, font: FontId, colour: Color32, widt
     painter.layout_job(job)
 }
 
+/// Pink for osu!lazer and blue for osu!stable.
+pub fn client_colour(ruleset: rewind_core::sim::Ruleset) -> Color32 {
+    match ruleset {
+        rewind_core::sim::Ruleset::Lazer => Color32::from_rgb(255, 102, 171),
+        rewind_core::sim::Ruleset::Stable => Color32::from_rgb(63, 169, 245),
+    }
+}
+
 /// Colour of the mod that changes the play the most.
 fn mods_colour(mods: &rewind_core::mods::Mods) -> Color32 {
     let colours = [

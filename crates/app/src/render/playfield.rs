@@ -27,7 +27,7 @@ const TRAIL: usize = 25;
 
 pub fn outcome_colour(outcome: Outcome) -> [u8; 3] {
     match outcome {
-        Outcome::Great => GREAT,
+        Outcome::Great | Outcome::TickHit | Outcome::TailHit => GREAT,
         Outcome::Ok => OK,
         Outcome::Meh => MEH,
         _ => MISS,
