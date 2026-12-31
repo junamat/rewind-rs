@@ -41,7 +41,7 @@ impl Totals {
     }
 
     pub fn mean_error(&self) -> Option<f64> {
-        (self.hits > 0).then(|| self.error_sum / self.hits as f64)
+        (self.hits > 0).then_some(self.error_sum / self.hits as f64)
     }
 
     pub fn unstable_rate(&self) -> Option<f64> {

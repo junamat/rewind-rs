@@ -164,7 +164,7 @@ impl Analysis {
             sum.across += e.across;
             count += 1;
         }
-        (count > 0).then(|| AimError { along: sum.along / count as f32, across: sum.across / count as f32 })
+        (count > 0).then_some(AimError { along: sum.along / count as f32, across: sum.across / count as f32 })
     }
 }
 
