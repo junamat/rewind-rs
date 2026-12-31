@@ -48,21 +48,27 @@ pub fn show(ui: &mut Ui, rect: Rect, viewer: &mut Viewer, settings: &mut Setting
     if transport(ui, at(rect.left() + 150.0, 36.0), "Next miss (E)", Transport::Next) {
         viewer.jump(1);
     }
-    let now = viewer.clock.now().max(0.0);
-    let text = format!("{}.{:03}", hud::clock(now), now as u64 % 1000);
-    ui.painter().text(pos2(rect.left() + 246.0, middle), Align2::RIGHT_CENTER, text, medium(18.0), TEXT);
-
+    const GAP: f32 = 24.0;
+    let precise = |time: f64| format!("{}.{:03}", hud::clock(time), time as u64 % 1000);
+    let write = |text: String, font: egui::FontId, tint: Color32| ui.painter().layout_no_wrap(text, font, tint);
+    let end = viewer.session.end_time();
+    // The room for the time is that of the longest one, so that the graph never moves. All digits are as wide.
+    let room = write(precise(end), medium(18.0), TEXT).size().x;
+    let time = write(precise(viewer.clock.now().max(0.0)), medium(18.0), TEXT);
+    let left = rect.left() + 163.0 + GAP;
+    let length = write(hud::clock(end), regular(14.0), faded(TEXT, 0.55));
     let right = rect.right();
-    let track = Rect::from_min_max(pos2(rect.left() + 260.0, rect.top()), pos2(right - 176.0, rect.bottom()));
+    let length_left = right - 144.0 - length.size().x;
+    ui.painter().galley(pos2(left, middle - time.size().y * 0.5), time, TEXT);
+    ui.painter().galley(pos2(length_left, middle - length.size().y * 0.5), length, TEXT);
+
+    let track = Rect::from_x_y_ranges(left + room + GAP..=length_left - GAP, rect.y_range());
     if track.width() > 40.0 {
         timeline(ui, track, viewer);
     }
-    let length = hud::clock(viewer.session.end_time());
-    let quiet = faded(TEXT, 0.55);
     // As tall as the bar, so that their menus touch it.
     let tall = |x: f32, width: f32| Rect::from_x_y_ranges(right - x - width..=right - x, rect.y_range());
-    ui.painter().text(pos2(right - 142.0, middle), Align2::CENTER_CENTER, length, regular(14.0), quiet);
-    speed_menu(ui, tall(78.0, 38.0), viewer);
+    speed_menu(ui, tall(80.0, 52.0), viewer);
     volume_menu(ui, tall(42.0, 36.0), settings);
     more_menu(ui, tall(0.0, 42.0), viewer, settings)
 }
@@ -192,8 +198,8 @@ fn speed_label(speed: f64) -> String {
 fn speed_menu(ui: &mut Ui, rect: Rect, viewer: &mut Viewer) {
     let current = viewer.clock.state().speed;
     let button = menu_button(ui, rect, "speed");
-    let middle = pos2(rect.center().x, rect.top() + MIDDLE);
-    ui.painter().text(middle, Align2::CENTER_CENTER, speed_label(current), medium(16.0), TEXT);
+    let end = pos2(rect.right() - 8.0, rect.top() + MIDDLE);
+    ui.painter().text(end, Align2::RIGHT_CENTER, speed_label(current), medium(16.0), TEXT);
     let button = button.on_hover_text("Speed (Up and Down)");
     menu(&button, RectAlign::TOP, 130.0, PopupCloseBehavior::CloseOnClick, |ui| {
         for speed in SPEEDS {
@@ -216,7 +222,8 @@ fn volume_menu(ui: &mut Ui, rect: Rect, settings: &mut Settings) {
         _ => icon::SPEAKER_HIGH,
     };
     let button = menu_button(ui, rect, "volume");
-    let middle = pos2(rect.center().x, rect.top() + MIDDLE);
+    // The font leaves more room above its icons than below.
+    let middle = pos2(rect.center().x, rect.top() + MIDDLE - 2.0);
     ui.painter().text(middle, Align2::CENTER_CENTER, glyph, icons(24.0), TEXT);
     let button = button.on_hover_text("Volume (M to mute)");
     menu(&button, RectAlign::TOP, 280.0, PopupCloseBehavior::CloseOnClickOutside, |ui| {
@@ -238,7 +245,7 @@ fn volume_menu(ui: &mut Ui, rect: Rect, settings: &mut Settings) {
 
 fn more_menu(ui: &mut Ui, rect: Rect, viewer: &mut Viewer, settings: &mut Settings) -> Option<Action> {
     let mut action = None;
-    let button = dots_button(ui, rect);
+    let button = dots_button(ui, rect, rect.top() + MIDDLE);
     menu(&button, RectAlign::TOP_END, 280.0, PopupCloseBehavior::CloseOnClick, |ui| {
         let mut act = |ui: &mut Ui, label: &str, shortcut: &str, does: Action| {
             if menu_item(ui, None, label, shortcut) {

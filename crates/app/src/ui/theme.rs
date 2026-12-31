@@ -157,10 +157,10 @@ pub fn menu_button(ui: &Ui, rect: Rect, name: &str) -> Response {
 }
 
 /// Three dots that open a menu.
-pub fn dots_button(ui: &Ui, rect: Rect) -> Response {
+pub fn dots_button(ui: &Ui, rect: Rect, middle: f32) -> Response {
     let response = menu_button(ui, rect, "menu");
     for i in -1..=1 {
-        ui.painter().circle_filled(rect.center() + vec2(0.0, i as f32 * 8.0), 2.0, TEXT);
+        ui.painter().circle_filled(pos2(rect.center().x, middle + i as f32 * 8.0), 2.0, TEXT);
     }
     response.on_hover_text("Menu")
 }

@@ -303,7 +303,7 @@ impl Home {
 
     fn menu(&mut self, ui: &mut Ui, rect: Rect) -> Option<Action> {
         let mut action = None;
-        let button = dots_button(ui, rect);
+        let button = dots_button(ui, rect, rect.center().y);
         menu(&button, egui::RectAlign::BOTTOM_END, 280.0, egui::PopupCloseBehavior::CloseOnClick, |ui| {
             menu_title(ui, "Show only");
             if menu_item(ui, Some(self.filter.with_misses), "With misses", "") {

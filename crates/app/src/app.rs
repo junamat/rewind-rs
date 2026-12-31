@@ -786,7 +786,12 @@ mod tests {
             shot(&mut harness, name);
         }
         harness.state_mut().page = Page::Analyzer;
-        for (size, name) in [(vec2(1100.0, 640.0), "small.png"), (vec2(780.0, 500.0), "tiny.png")] {
+        for (size, name) in [
+            (vec2(1100.0, 640.0), "small.png"),
+            (vec2(760.0, 480.0), "tiny.png"),
+            (vec2(1280.0, 720.0), "1280.png"),
+            (vec2(1920.0, 1080.0), "1920.png"),
+        ] {
             harness.set_size(size);
             shot(&mut harness, name);
         }
