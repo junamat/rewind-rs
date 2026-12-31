@@ -13,6 +13,15 @@ pub enum Reaction {
     Nothing,
 }
 
+/// What makes the selected play of the library move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewStart {
+    OnClick,
+    AfterWait,
+    Instantly,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -26,6 +35,9 @@ pub struct Settings {
     pub show_panels: bool,
     /// Which marks are visible under the graph of the timeline, in the order of `EventKind::ALL`.
     pub timeline_marks: [bool; 4],
+    pub preview: PreviewStart,
+    /// Seconds before it starts by itself.
+    pub preview_wait: f32,
     /// Open replays as soon as they are exported from osu!.
     pub open_exports: bool,
     /// When the player saves the replay of a failed play.
@@ -51,6 +63,8 @@ impl Default for Settings {
             show_border: true,
             show_panels: true,
             timeline_marks: [true; 4],
+            preview: PreviewStart::AfterWait,
+            preview_wait: 1.0,
             open_exports: true,
             after_failing: Reaction::Show,
             after_finishing: Reaction::Load,

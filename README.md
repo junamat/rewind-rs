@@ -23,7 +23,7 @@ A replay analyzer for osu!standard that tells you **why** you missed. It is a re
   | | | stuck key | a key was still held from before |
 
 - Opens with your last play, and keeps every other one in a library that you can search, filter and sort,
-  with the misses of the selected play and their causes at a glance.
+  with a silent preview of the selected play, its misses and their causes at a glance.
 - Judges the same replay with the rules of osu!stable or osu!lazer, starting with those of the client
   it was played in, to see what note lock or slider rules would have changed.
 - Marks each miss where it happened: on the playfield when the aim was wrong, on the key that was pressed

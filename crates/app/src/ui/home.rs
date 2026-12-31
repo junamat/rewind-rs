@@ -1,21 +1,26 @@
 //! The first screen: every play that can be opened, day by day, and the details of the chosen one.
 
 use super::hud;
+use super::preview::{Contents, Preview};
 use super::theme::*;
 use crate::library::{self, Clients, Thumbnails};
 use crate::plays::{self, Column, Filter};
 use crate::render::playfield::{GREAT, MEH, MISS, OK};
+use crate::render::shapes::Picture;
 use crate::session::Session;
+use crate::settings::Settings;
 use egui::{
     Align, Align2, Color32, CursorIcon, FontId, Key, Layout, Modifiers, Rect, Sense, Stroke, TextureHandle, Ui,
     UiBuilder, pos2, vec2,
 };
+use egui_wgpu::wgpu::TextureFormat;
 use rewind_core::analysis::Miss;
 use rewind_core::sim::Ruleset;
 use rewind_library::{ClientKind, Folder, Score};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 const BAR_HEIGHT: f32 = 60.0;
 const ROW: f32 = 58.0;
@@ -62,6 +67,7 @@ pub struct Home {
     /// How far the list has been scrolled.
     scroll: f32,
     details: Option<Details>,
+    preview: Option<Preview>,
     thumbnails: Thumbnails,
     textures: HashMap<PathBuf, Texture>,
     frame: u64,
@@ -78,7 +84,10 @@ struct Details {
     replay: PathBuf,
     news: Receiver<library::Preview>,
     session: Option<Box<Session>>,
-    picture: Option<TextureHandle>,
+    still: Option<TextureHandle>,
+    picture: Option<Arc<Picture>>,
+    /// Nothing else is coming.
+    is_complete: bool,
     problem: Option<String>,
 }
 
@@ -106,6 +115,7 @@ impl Home {
             scroll_to_top: false,
             scroll: 0.0,
             details: None,
+            preview: None,
             thumbnails: Thumbnails::new(ctx),
             textures: HashMap::new(),
             frame: 0,
@@ -227,6 +237,18 @@ impl Home {
 
     /// Where to click, in a window of 900 points, to see the tries of a map.
     #[cfg(test)]
+    pub fn is_preview_ready(&self) -> bool {
+        let chosen = self.chosen();
+        self.details.as_ref().is_some_and(|d| d.is_complete && Some(d.replay.as_path()) == chosen)
+    }
+
+    /// Where the preview is in its replay, while there is one.
+    #[cfg(test)]
+    pub fn preview_position(&self) -> Option<f64> {
+        self.preview.as_ref()?.position()
+    }
+
+    #[cfg(test)]
     pub fn place_of_tries(&self) -> Option<egui::Pos2> {
         let is_closed =
             |g: usize| self.groups[g].len() > 1 && !self.expanded.contains(&self.scores()[self.groups[g][0]].replay);
@@ -256,11 +278,13 @@ impl Home {
         &mut self,
         ui: &mut Ui,
         rect: Rect,
-        folders: &[Folder],
+        settings: &Settings,
         clients: &Clients,
         keyboard: bool,
+        target: TextureFormat,
     ) -> Option<Action> {
         self.frame += 1;
+        let folders = &settings.folders;
         for (path, image) in self.thumbnails.finished() {
             let handle = image.map(|i| ui.ctx().load_texture("thumbnail", i, Default::default()));
             self.textures.insert(path, Texture { handle, last_used: self.frame });
@@ -282,7 +306,8 @@ impl Home {
         }
         if side > 0.0 {
             self.follow_selection(ui.ctx(), clients);
-            action = self.panel(ui, rect.with_min_x(main.right())).or(action);
+            let is_active = keyboard && ui.input(|i| i.focused);
+            action = self.panel(ui, rect.with_min_x(main.right()), settings, is_active, target).or(action);
         }
         // Last, because the search field asks to be scrolled into view, and any list after it obeys.
         let before = (self.filter.clone(), self.column, self.descending);
@@ -601,12 +626,20 @@ impl Home {
     /// Reads the selected play in the background, one at a time while the selection moves quickly.
     fn follow_selection(&mut self, ctx: &egui::Context, clients: &Clients) {
         if let Some(details) = &mut self.details {
-            for news in details.news.try_iter() {
+            loop {
+                let news = match details.news.try_recv() {
+                    Ok(news) => news,
+                    Err(e) => {
+                        details.is_complete = e == TryRecvError::Disconnected;
+                        break;
+                    }
+                };
                 match news {
                     library::Preview::Session(session) => details.session = Some(session),
                     library::Preview::Failed(problem) => details.problem = Some(problem),
-                    library::Preview::Picture(image) => {
-                        details.picture = Some(ctx.load_texture("background", image, Default::default()));
+                    library::Preview::Picture(image, picture) => {
+                        details.still = Some(ctx.load_texture("background", image, Default::default()));
+                        details.picture = Some(picture);
                     }
                 }
             }
@@ -614,12 +647,27 @@ impl Home {
         let Some(replay) = self.selected_play().map(|s| s.replay.clone()) else { return };
         if self.details.as_ref().is_none_or(|d| d.is_ready() && d.replay != replay) {
             let news = library::preview(replay.clone(), clients.clone(), ctx.clone());
-            self.details = Some(Details { replay, news, session: None, picture: None, problem: None });
+            self.details = Some(Details {
+                replay,
+                news,
+                session: None,
+                still: None,
+                picture: None,
+                is_complete: false,
+                problem: None,
+            });
         }
     }
 
     /// Where and why each miss of the selected play happened.
-    fn panel(&mut self, ui: &mut Ui, rect: Rect) -> Option<Action> {
+    fn panel(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        settings: &Settings,
+        is_active: bool,
+        target: TextureFormat,
+    ) -> Option<Action> {
         ui.painter().rect_filled(rect, 0, PANEL);
         let score = self.selected_play()?.clone();
         let details = self.details.as_ref().filter(|d| d.replay == score.replay);
@@ -628,13 +676,21 @@ impl Home {
         let width = right - left;
 
         // Low windows keep the figures and give up part of the picture.
-        let height = (rect.width() * 248.0 / 440.0).min(rect.height() * 0.28);
+        let height = (rect.width() * 248.0 / 440.0).min(rect.height() * 0.28).round();
         let picture = Rect::from_min_size(rect.min, vec2(rect.width(), height));
-        painter.rect_filled(picture, 0, Color32::from_rgb(38, 43, 56));
-        if let Some(texture) = details.and_then(|d| d.picture.as_ref()) {
-            let shown = height / (rect.width() * 248.0 / 440.0);
-            let uv = Rect::from_min_max(pos2(0.0, 0.5 - shown * 0.5), pos2(1.0, 0.5 + shown * 0.5));
-            painter.image(texture.id(), picture, uv, Color32::WHITE);
+        let shown = height / (rect.width() * 248.0 / 440.0);
+        let uv = Rect::from_min_max(pos2(0.0, 0.5 - shown * 0.5), pos2(1.0, 0.5 + shown * 0.5));
+        let contents = Contents {
+            session: details.and_then(|d| d.session.as_deref()),
+            still: details.and_then(|d| d.still.as_ref()).map(|t| (t.id(), uv)),
+            picture: details.and_then(|d| d.picture.as_ref()),
+            is_complete: details.is_some_and(|d| d.is_complete),
+        };
+        if self.preview.as_ref().is_none_or(|p| p.replay != score.replay) {
+            self.preview = Some(Preview::new(score.replay.clone()));
+        }
+        if let Some(preview) = &mut self.preview {
+            preview.show(ui, picture, &contents, settings, is_active, target);
         }
         let block = Rect::from_min_size(pos2(rect.right() - 68.0, rect.top()), vec2(68.0, 68.0));
         client_block(&painter, block, ruleset(score.client), 42.0);

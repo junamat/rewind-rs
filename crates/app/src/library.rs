@@ -171,7 +171,8 @@ pub fn load(path: PathBuf, clients: Clients, ctx: egui::Context) -> Receiver<Loa
 /// What the home screen tells about a play before opening it.
 pub enum Preview {
     Session(Box<Session>),
-    Picture(egui::ColorImage),
+    /// The background, as it is and prepared to be drawn behind the notes.
+    Picture(egui::ColorImage, Arc<Picture>),
     Failed(String),
 }
 
@@ -183,6 +184,7 @@ pub fn preview(path: PathBuf, clients: Clients, ctx: egui::Context) -> Receiver<
             Ok(session) => session,
             Err(e) => {
                 let _ = sender.send(Preview::Failed(e));
+                drop(sender);
                 ctx.request_repaint();
                 return;
             }
@@ -191,9 +193,14 @@ pub fn preview(path: PathBuf, clients: Clients, ctx: egui::Context) -> Receiver<
         let _ = sender.send(Preview::Session(Box::new(session)));
         ctx.request_repaint();
         if let Some(image) = background.and_then(|p| open_image(&p)) {
-            let _ = sender.send(Preview::Picture(filling(image, SIZE)));
-            ctx.request_repaint();
+            let sharp = image.resize_to_fill(SIZE[0], SIZE[1], image::imageops::FilterType::Triangle).to_rgba8();
+            let still = egui::ColorImage::from_rgba_unmultiplied(SIZE.map(|v| v as usize), sharp.as_raw());
+            // It is seen much smaller than the one of the analyzer, so it needs more blur to look the same.
+            let _ = sender.send(Preview::Picture(still, Arc::new(picture(sharp, 5.4))));
         }
+        // Closed before drawing again, to tell that there is nothing left.
+        drop(sender);
+        ctx.request_repaint();
     });
     receiver
 }
@@ -205,13 +212,17 @@ fn filling(image: image::DynamicImage, [width, height]: [u32; 2]) -> egui::Color
 }
 
 fn load_picture(path: &Path) -> Option<Picture> {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
     let image = open_image(path)?;
     // It is always dimmed, so more detail than this would not be noticed.
     let sharp = if image.width() > 1600 { image.thumbnail(1600, 1600) } else { image }.to_rgba8();
+    Some(picture(sharp, 2.6))
+}
+
+fn picture(sharp: image::RgbaImage, blur: f32) -> Picture {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
     let small = image::imageops::thumbnail(&sharp, 480, (480 * sharp.height() / sharp.width()).max(1));
-    let blurred = image::imageops::fast_blur(&small, 2.6);
-    Some(Picture { id: NEXT.fetch_add(1, Ordering::Relaxed), sharp, blurred })
+    let blurred = image::imageops::fast_blur(&small, blur);
+    Picture { id: NEXT.fetch_add(1, Ordering::Relaxed), sharp, blurred }
 }
 
 fn open_image(path: &Path) -> Option<image::DynamicImage> {

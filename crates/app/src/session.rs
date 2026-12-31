@@ -64,6 +64,7 @@ pub struct Session {
     pub longest: f64,
     pub audio: Option<PathBuf>,
     pub background: Option<PathBuf>,
+    preview_time: Option<f64>,
 }
 
 impl Session {
@@ -96,6 +97,7 @@ impl Session {
             longest: map.objects.iter().map(|o| o.duration()).fold(0.0, f64::max),
             audio: files.resolve(&beatmap.audio_file),
             background: files.resolve(&beatmap.background_file),
+            preview_time: beatmap.preview_time,
             title: beatmap.title.clone(),
             artist: beatmap.artist.clone(),
             difficulty_name: beatmap.difficulty_name.clone(),
@@ -132,6 +134,13 @@ impl Session {
         self.map.end_time().max(self.replay.end_time()) + 500.0
     }
 
+    /// The part to show in the library: from the preview point of the map to the end of the play.
+    pub fn preview(&self) -> (f64, f64) {
+        let first = self.map.objects.first().map_or(0.0, |o| o.time) - self.map.preempt;
+        let end = if self.is_unfinished() { self.replay.end_time() } else { self.map.end_time() };
+        preview_part(self.preview_time, first, end + 500.0 * self.rules.rate)
+    }
+
     /// Whether the play was failed or quit before the last note.
     pub fn is_unfinished(&self) -> bool {
         self.sim.reached < self.map.objects.len()
@@ -166,6 +175,13 @@ impl Session {
         let end = objects.partition_point(|o| o.time - self.map.preempt <= time);
         first.min(end)..end
     }
+}
+
+/// `first` is when the first note appears.
+fn preview_part(point: Option<f64>, first: f64, end: f64) -> (f64, f64) {
+    // A play that was failed earlier never gets to the preview point.
+    let start = point.filter(|p| *p < end).map_or(first, |p| p.max(first));
+    (start, end.max(start + 1000.0))
 }
 
 fn find_beatmap(replay: &Replay, path: &Path, clients: &[Box<dyn Client>]) -> Result<MapFiles, String> {
@@ -260,4 +276,17 @@ fn strain(map: &Playable) -> Vec<f32> {
     }
     let highest = points.iter().copied().fold(f32::MIN_POSITIVE, f32::max);
     points.iter().map(|p| p / highest).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preview_part;
+
+    #[test]
+    fn the_preview_starts_at_its_point_if_the_play_got_there() {
+        assert_eq!(preview_part(Some(60_000.0), 1000.0, 90_000.0), (60_000.0, 90_000.0));
+        assert_eq!(preview_part(None, 1000.0, 90_000.0), (1000.0, 90_000.0));
+        assert_eq!(preview_part(Some(0.0), 1000.0, 90_000.0), (1000.0, 90_000.0));
+        assert_eq!(preview_part(Some(60_000.0), 1000.0, 30_000.0), (1000.0, 30_000.0));
+    }
 }

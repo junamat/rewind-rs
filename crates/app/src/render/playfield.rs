@@ -68,6 +68,8 @@ impl View {
 pub struct Options {
     pub hidden: bool,
     pub show_border: bool,
+    /// Leaves out what explains the play, with only a dot for the cursor, which is this visible.
+    pub plain_cursor: Option<f32>,
 }
 
 pub fn draw(scene: &mut Scene, session: &Session, view: View, time: f64, options: &Options) {
@@ -78,7 +80,7 @@ pub fn draw(scene: &mut Scene, session: &Session, view: View, time: f64, options
         rate: session.rules.rate,
         options,
         radius: session.map.radius * view.scale,
-        miss: session.miss_at(time),
+        miss: session.miss_at(time).filter(|_| options.plain_cursor.is_none()),
     };
     if options.show_border {
         painter.corners(scene);
@@ -90,6 +92,12 @@ pub fn draw(scene: &mut Scene, session: &Session, view: View, time: f64, options
     }
     for i in around.clone().rev() {
         painter.approach_circle(scene, i);
+    }
+    if let Some(shown) = options.plain_cursor {
+        if let Some(cursor) = session.replay.cursor_at(time) {
+            scene.add(Shape::disc(view.at(cursor), 9.6 * view.scale, alpha(WHITE, shown)));
+        }
+        return;
     }
     for i in around {
         painter.judgement(scene, i);
@@ -199,7 +207,7 @@ impl Painter<'_> {
             opacity *= 1.0 - t;
             if hit {
                 scale += 0.2 * ease_out(t);
-            } else {
+            } else if self.options.plain_cursor.is_none() {
                 colour = blend(colour, rgb(MISS), 0.7);
             }
         }
@@ -321,7 +329,8 @@ impl Painter<'_> {
         };
         if shown > 0.0 {
             let radius = self.radius * (1.0 + (FOLLOW_SCALE - 1.0) * shown);
-            let lost = if tracking { blend(colour, WHITE, 0.35) } else { rgb(MISS) };
+            let lost =
+                if tracking || self.options.plain_cursor.is_some() { blend(colour, WHITE, 0.35) } else { rgb(MISS) };
             scene.add(Shape::disc(center, radius, alpha(lost, 0.10 * shown)));
             scene.add(Shape::ring(center, radius, (self.radius * 0.07).max(1.5), alpha(lost, 0.75 * shown)));
         }

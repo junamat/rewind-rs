@@ -1,7 +1,7 @@
 //! Settings and help.
 
 use super::theme::*;
-use crate::settings::{Reaction, Settings};
+use crate::settings::{PreviewStart, Reaction, Settings};
 use egui::{
     Align, Align2, Color32, Key, Layout, Modifiers, Pos2, Rect, Response, Sense, Stroke, Ui, UiBuilder, Vec2, pos2,
     vec2,
@@ -93,6 +93,19 @@ fn options(ui: &mut Ui, settings: &mut Settings, problems: &HashMap<usize, Strin
     option(ui, "Background dim", |ui| measure(ui, &mut settings.background_dim, 0.0..=1.0, percent));
     option(ui, "Background blur", |ui| measure(ui, &mut settings.blur, 0.0..=1.0, percent));
     option(ui, "Playfield corners", |ui| _ = switch(ui, &mut settings.show_border));
+    section(ui, "Library");
+    let starts = [
+        (PreviewStart::OnClick, "On click", "Click on the picture of the play"),
+        (PreviewStart::AfterWait, "After a wait", "Leave the play selected for a moment"),
+        (PreviewStart::Instantly, "Instantly", "As soon as the play is selected"),
+    ];
+    option(ui, "Preview the selected play", |ui| choices(ui, &mut settings.preview, &starts));
+    if settings.preview == PreviewStart::AfterWait {
+        option(ui, "Wait before the preview", |ui| {
+            measure(ui, &mut settings.preview_wait, 0.5..=5.0, |v| format!("{} s", (v * 10.0).round() / 10.0));
+            settings.preview_wait = (settings.preview_wait * 10.0).round() / 10.0;
+        });
+    }
     section(ui, "Sound");
     option(ui, "Volume", |ui| {
         let before = settings.volume;

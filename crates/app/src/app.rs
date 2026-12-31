@@ -452,7 +452,7 @@ impl App {
         let ctx = ui.ctx().clone();
         if self.page == Page::Home {
             let has_keyboard = self.dialog.is_none();
-            match self.home.show(ui, rect, &self.settings.folders, &self.library.clients, has_keyboard) {
+            match self.home.show(ui, rect, &self.settings, &self.library.clients, has_keyboard, self.target) {
                 Some(home::Action::Open(path)) => self.open(path, Start::Playing, &ctx),
                 Some(home::Action::Browse) => self.pick(&ctx, None),
                 Some(home::Action::Settings) => self.dialog = Some(Dialog::Settings),
@@ -693,6 +693,7 @@ fn write_png(image: &egui::ColorImage, path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::session::EventKind;
+    use crate::settings::PreviewStart;
     use egui_kittest::Harness;
 
     fn settle(harness: &mut Harness<App>, mut ready: impl FnMut(&App) -> bool) {
@@ -797,14 +798,14 @@ mod tests {
         press(&mut harness, pos2(1554.0, 208.0));
         assert_ne!(harness.state().settings.show_border, before.show_border);
         press(&mut harness, pos2(1554.0, 208.0));
-        press(&mut harness, pos2(1316.0, 290.0));
+        press(&mut harness, pos2(1316.0, 415.0));
         assert_eq!(harness.state().settings.volume, 0.0);
         harness.state_mut().settings.volume = before.volume;
-        press(&mut harness, pos2(1392.0, 460.0));
+        press(&mut harness, pos2(1392.0, 585.0));
         assert_eq!(harness.state().settings.after_finishing, Reaction::Nothing);
         harness.state_mut().settings = before.clone();
         harness.step();
-        press(&mut harness, pos2(1100.0, 640.0));
+        press(&mut harness, pos2(1100.0, 765.0));
         harness.key_press(Key::Escape);
         harness.step();
         assert!(harness.state().dialog.is_some(), "the first one only leaves the name");
@@ -822,8 +823,31 @@ mod tests {
         harness.state_mut().dialog = None;
         harness.state_mut().page = Page::Home;
         settle(&mut harness, |app| app.home.has_scores());
-        std::thread::sleep(Duration::from_millis(1500));
+        harness.state_mut().settings.preview = PreviewStart::OnClick;
+        harness.state_mut().go_home();
+        settle(&mut harness, |app| app.home.is_preview_ready());
         shot(&mut harness, "home.png");
+        let position = |harness: &Harness<App>| harness.state().home.preview_position();
+        assert_eq!(position(&harness), None);
+        press(&mut harness, pos2(1300.0, 120.0));
+        for name in ["preview-entry.png", "preview.png", "preview-later.png"] {
+            shot(&mut harness, name);
+        }
+        let reached = position(&harness).expect("a click starts it");
+        harness.state_mut().dialog = Some(Dialog::Settings);
+        harness.step();
+        let paused = position(&harness);
+        shot(&mut harness, "preview-paused.png");
+        assert_eq!(position(&harness), paused, "it waits behind the settings");
+        harness.state_mut().dialog = None;
+        shot(&mut harness, "preview-again.png");
+        assert!(position(&harness).unwrap() > reached);
+        harness.state_mut().settings.preview = PreviewStart::Instantly;
+        press(&mut harness, pos2(1300.0, 120.0));
+        shot(&mut harness, "preview-exit.png");
+        shot(&mut harness, "preview-stopped.png");
+        assert_eq!(position(&harness), None, "it stays stopped");
+        harness.state_mut().settings.preview = before.preview;
         let opened = harness.state().current.clone().unwrap();
         let app = harness.state_mut();
         let is_stored = app.home.scores().iter().any(|s| s.replay == opened);
