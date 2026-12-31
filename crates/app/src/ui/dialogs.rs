@@ -1,5 +1,6 @@
 //! Settings and help.
 
+use super::corner;
 use super::theme::*;
 use crate::settings::{PreviewStart, Reaction, Settings};
 use egui::{
@@ -47,44 +48,35 @@ pub enum Choose {
     Change(usize),
 }
 
+/// How wide the settings are, unless the window is even narrower.
+pub const WIDTH: f32 = 580.0;
 const PAD: f32 = 24.0;
 
-/// Covers the right side and nothing else, so that changes to the picture are seen at once.
-/// `shown` tells how much of it is in sight. Returns whether to close it, and what to choose a folder for,
-/// if anything.
+/// Leaves the rest in sight, so that changes to the picture are seen at once. `buttons` is the room of those
+/// at its top left. Returns whether to close it, and what to choose a folder for, if anything.
 pub fn settings(
-    ctx: &egui::Context,
+    ui: &mut Ui,
+    rect: Rect,
+    buttons: f32,
     settings: &mut Settings,
     problems: &HashMap<usize, String>,
-    shown: f32,
 ) -> (bool, Option<Choose>) {
-    let screen = ctx.content_rect();
-    let width = screen.width().min(580.0);
-    let rect = Rect::from_min_size(pos2(screen.right() - width * shown, screen.top()), vec2(width, screen.height()));
-    // Above the panels of the analyzer.
-    let area = egui::Area::new(egui::Id::unique("settings")).order(egui::Order::Foreground);
-    let area = area.fixed_pos(rect.min).constrain(false).fade_in(false);
-    let output = area.show(ctx, |ui| {
-        ui.set_min_size(rect.size());
-        // Nothing under the panel gets the clicks.
-        ui.interact(rect, ui.scope_id().with("panel"), Sense::click_and_drag());
-        ui.painter().rect_filled(rect, 0, PANEL);
-        let bar = Rect::from_min_size(rect.min, vec2(rect.width(), 60.0));
-        ui.painter().rect_filled(bar, 0, BAR);
-        let title = pos2(bar.left() + PAD, bar.center().y);
-        ui.painter().text(title, Align2::LEFT_CENTER, "Settings", bold(20.0), TEXT);
-        let corner = Rect::from_center_size(pos2(bar.right() - 32.0, bar.center().y), Vec2::splat(36.0));
-        let mut child = ui.new_child(UiBuilder::new().max_rect(corner));
-        let close = close_button(&mut child, 22.0, "Close (Esc)").clicked();
+    let rest = corner::panel(ui, rect, buttons, "Settings");
+    let place = Rect::from_center_size(pos2(rect.right() - 32.0, rect.top() + 30.0), Vec2::splat(36.0));
+    let mut child = ui.new_child(UiBuilder::new().max_rect(place));
+    let close = close_button(&mut child, 22.0, "Close (Esc)").clicked();
 
-        let mut list = ui.new_child(UiBuilder::new().max_rect(rect.with_min_y(bar.bottom())));
-        list.spacing_mut().item_spacing = Vec2::ZERO;
-        list.spacing_mut().scroll = egui::style::ScrollStyle::floating();
-        let choose =
-            egui::ScrollArea::vertical().auto_shrink(false).show(&mut list, |ui| options(ui, settings, problems));
-        (close, choose.inner)
+    let mut list = ui.new_child(UiBuilder::new().max_rect(rest));
+    list.spacing_mut().item_spacing = Vec2::ZERO;
+    // The menus and the fields of the list keep their own colours.
+    let widgets = list.visuals().widgets.clone();
+    always_show_scroll_bar(&mut list);
+    let area = egui::ScrollArea::vertical().id_salt("settings").auto_shrink(false);
+    let choose = area.show(&mut list, |ui| {
+        ui.visuals_mut().widgets = widgets;
+        options(ui, settings, problems)
     });
-    output.inner
+    (close, choose.inner)
 }
 
 fn options(ui: &mut Ui, settings: &mut Settings, problems: &HashMap<usize, String>) -> Option<Choose> {

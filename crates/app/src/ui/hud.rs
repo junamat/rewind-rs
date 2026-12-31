@@ -1,6 +1,6 @@
 //! What surrounds the playfield and explains what is happening in the replay.
 
-use super::recent;
+use super::corner;
 use super::theme::*;
 use crate::render::playfield::{GREAT, LEFT, MEH, MISS, OK, RIGHT, outcome_colour};
 use crate::session::Session;
@@ -408,7 +408,7 @@ pub fn lanes(ui: &mut Ui, rect: Rect, viewer: &mut Viewer) -> Response {
     let rate = session.rules.rate;
     // What is hit now stays in the middle of the stage, with the buttons of the corner on the left.
     let (center, reach) = (rect.center().x, rect.width() * 0.5);
-    let rect = rect.with_min_x(rect.left() + recent::BUTTONS);
+    let rect = rect.with_min_x(rect.left() + corner::IN_ANALYZER);
     let response = ui.interact(rect, ui.scope_id().with("keys"), Sense::click_and_drag());
     ui.painter().rect_filled(rect, 0, Color32::from_rgba_unmultiplied(13, 15, 20, 209));
     ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, Color32::from_white_alpha(18)));

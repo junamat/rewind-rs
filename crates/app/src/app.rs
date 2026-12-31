@@ -4,10 +4,11 @@ use crate::library::{self, Library, Loaded, News};
 use crate::plays;
 use crate::settings::{Reaction, Settings};
 use crate::tray;
+use crate::ui::corner::{self, Panel};
 use crate::ui::dialogs::{self, Choose};
-use crate::ui::home::{self, Home};
+use crate::ui::home::{self, Cover, Home};
 use crate::ui::theme::*;
-use crate::ui::{analyzer, playbar, recent};
+use crate::ui::{analyzer, playbar};
 use crate::viewer::Viewer;
 use egui::{Align2, Color32, Key, Rect, Sense, Ui, pos2, vec2};
 use egui_wgpu::wgpu::TextureFormat;
@@ -25,12 +26,6 @@ pub const APP_ID: &str = "rewind-rs";
 enum Page {
     Home,
     Analyzer,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Dialog {
-    Settings,
-    Help,
 }
 
 enum Picked {
@@ -77,11 +72,13 @@ pub struct App {
     wants_latest: bool,
     arrival: Option<Arrival>,
     was_focused: bool,
-    show_recent: bool,
+    /// The panel that is open on the left.
+    panel: Option<Panel>,
     loading: Option<Receiver<Loaded>>,
     /// The replay itself is not ready yet; its song or background may come later.
     waiting: bool,
-    dialog: Option<Dialog>,
+    /// The list of shortcuts is open.
+    shows_help: bool,
     picked: Option<Receiver<Picked>>,
     toast: Option<Toast>,
     screenshot: Option<Receiver<Result<PathBuf, String>>>,
@@ -109,10 +106,10 @@ impl App {
             wants_latest: false,
             arrival: None,
             was_focused: true,
-            show_recent: false,
+            panel: None,
             loading: None,
             waiting: false,
-            dialog: None,
+            shows_help: false,
             picked: None,
             toast: None,
             screenshot: None,
@@ -177,7 +174,7 @@ impl App {
     pub fn open(&mut self, path: PathBuf, start: Start, ctx: &egui::Context) {
         self.current = Some(path.clone());
         self.start = start;
-        self.show_recent = false;
+        self.panel = self.panel.filter(|&p| p != Panel::Recent);
         self.wants_latest = false;
         self.arrival = None;
         if let Some(viewer) = &self.viewer {
@@ -376,14 +373,15 @@ impl App {
         if let Some(path) = dropped {
             self.open(path, Start::Playing, ctx);
         }
-        if self.dialog.is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
+        if !self.shows_help && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
             if self.page == Page::Analyzer {
                 self.go_home();
             }
+            self.panel = None;
             self.home.search();
         }
-        // A dialog or a menu that is open takes the key for itself.
-        let is_free = self.dialog.is_none() && !egui::Popup::is_any_open(ctx);
+        // Whatever is open takes the key for itself.
+        let is_free = !self.shows_help && self.panel != Some(Panel::Settings) && !egui::Popup::is_any_open(ctx);
         if is_free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             match self.page {
                 Page::Analyzer => self.go_home(),
@@ -395,8 +393,7 @@ impl App {
             }
         }
         // The settings leave the play in sight, and it can still be controlled.
-        let is_covered = self.dialog == Some(Dialog::Help);
-        if self.page == Page::Analyzer && !is_covered {
+        if self.page == Page::Analyzer && !self.shows_help {
             for (key, older) in [(Key::PageUp, false), (Key::PageDown, true)] {
                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
                     && let Some(current) = &self.current
@@ -408,7 +405,7 @@ impl App {
             }
         }
         let Some(viewer) = &mut self.viewer else { return };
-        if self.page != Page::Analyzer || is_covered || ctx.egui_wants_keyboard_input() {
+        if self.page != Page::Analyzer || self.shows_help || ctx.egui_wants_keyboard_input() {
             return;
         }
         ctx.input(|i| {
@@ -435,7 +432,7 @@ impl App {
                     _ if *repeat => {}
                     Key::Space => viewer.toggle(),
                     Key::F => viewer.hidden = !viewer.hidden,
-                    Key::L => self.show_recent = !self.show_recent,
+                    Key::L => self.panel = toggled(self.panel, Panel::Recent),
                     Key::H => self.settings.show_panels = !self.settings.show_panels,
                     Key::R => viewer.set_ruleset(match viewer.session.ruleset {
                         Ruleset::Lazer => Ruleset::Stable,
@@ -451,24 +448,51 @@ impl App {
     fn content(&mut self, ui: &mut Ui, rect: Rect) {
         let ctx = ui.ctx().clone();
         if self.page == Page::Home {
-            let has_keyboard = self.dialog.is_none();
-            match self.home.show(ui, rect, &self.settings, &self.library.clients, has_keyboard, self.target) {
+            let cover = match (self.shows_help, self.panel) {
+                (true, _) => Cover::Everything,
+                (_, Some(_)) => Cover::Panel,
+                _ => Cover::Nothing,
+            };
+            match self.home.show(ui, rect, &self.settings, &self.library.clients, cover, self.target) {
                 Some(home::Action::Open(path)) => self.open(path, Start::Playing, &ctx),
                 Some(home::Action::Browse) => self.pick(&ctx, None),
-                Some(home::Action::Settings) => self.dialog = Some(Dialog::Settings),
-                Some(home::Action::Help) => self.dialog = Some(Dialog::Help),
+                Some(home::Action::Help) => self.shows_help = true,
                 None => {}
             }
-            return;
+        } else {
+            self.watch(ui, rect);
         }
-        self.watch(ui, rect);
-        let area = rect.with_max_y(rect.bottom() - playbar::HEIGHT);
-        match recent::show(&ctx, area, self.home.scores(), self.current.as_deref(), self.show_recent) {
-            Some(recent::Action::Library) => self.go_home(),
-            Some(recent::Action::Toggle) => self.show_recent = !self.show_recent,
-            Some(recent::Action::Open(path)) if self.current.as_ref() == Some(&path) => self.show_recent = false,
-            Some(recent::Action::Open(path)) => self.open(path, Start::Playing, &ctx),
+    }
+
+    /// The buttons at the top left and their panels.
+    fn corner(&mut self, ctx: &egui::Context, rect: Rect) {
+        let in_library = self.page == Page::Home;
+        // The bar at the bottom can still be used.
+        let area = if in_library { rect } else { rect.with_max_y(rect.bottom() - playbar::HEIGHT) };
+        let contents = corner::Contents {
+            scores: self.home.scores(),
+            active: self.current.as_deref(),
+            settings: &mut self.settings,
+            problems: &self.problems,
+        };
+        match corner::show(ctx, area, in_library, self.panel, contents) {
+            Some(corner::Action::Library) if in_library => {
+                self.panel = None;
+                self.home.go_to_top();
+            }
+            Some(corner::Action::Library) => self.go_home(),
+            Some(corner::Action::Toggle(panel)) => self.panel = toggled(self.panel, panel),
+            Some(corner::Action::Open(path)) if self.current.as_ref() == Some(&path) => self.panel = None,
+            Some(corner::Action::Open(path)) => self.open(path, Start::Playing, ctx),
+            Some(corner::Action::Choose(folder)) => self.pick(ctx, Some(folder)),
             None => {}
+        }
+        // After the settings, whose fields use the key to leave them.
+        if self.panel == Some(Panel::Settings)
+            && !self.shows_help
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
+            self.panel = None;
         }
     }
 
@@ -477,6 +501,7 @@ impl App {
             viewer.clock.pause();
         }
         self.page = Page::Home;
+        self.panel = None;
         self.choose_current();
     }
 
@@ -507,33 +532,10 @@ impl App {
             ctx.request_repaint();
         }
         match action {
-            Some(playbar::Action::Settings) => self.dialog = Some(Dialog::Settings),
-            Some(playbar::Action::Help) => self.dialog = Some(Dialog::Help),
+            Some(playbar::Action::Help) => self.shows_help = true,
             Some(playbar::Action::Open) => self.pick(&ctx, None),
             Some(playbar::Action::Screenshot) => self.take_screenshot(&ctx),
             None => {}
-        }
-    }
-
-    fn dialogs(&mut self, ctx: &egui::Context) {
-        let is_open = self.dialog == Some(Dialog::Settings);
-        let shown = slide(ctx, "settings", is_open);
-        if shown > 0.0 {
-            let (close, choose) = dialogs::settings(ctx, &mut self.settings, &self.problems, shown);
-            if let Some(folder) = choose {
-                self.pick(ctx, Some(folder));
-            }
-            // After the panel, whose fields use the key to leave them.
-            if is_open && (close || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))) {
-                self.dialog = None;
-            }
-        }
-        let close = match self.dialog {
-            Some(Dialog::Help) => dialogs::help(ctx),
-            _ => false,
-        };
-        if close {
-            self.dialog = None;
         }
     }
 
@@ -635,11 +637,19 @@ impl eframe::App for App {
         let screen = ctx.content_rect();
         ui.painter().rect_filled(screen, 0, BACKGROUND);
         self.content(ui, screen);
-        self.dialogs(&ctx);
+        self.corner(&ctx, screen);
+        if self.shows_help && dialogs::help(&ctx) {
+            self.shows_help = false;
+        }
         self.show_arrival(&ctx);
         self.show_toast(&ctx);
         self.apply_settings(&ctx);
     }
+}
+
+/// Only one panel is open at once.
+fn toggled(open: Option<Panel>, panel: Panel) -> Option<Panel> {
+    if open == Some(panel) { None } else { Some(panel) }
 }
 
 /// Brings the window to the front, as far as the system allows it.
@@ -782,7 +792,7 @@ mod tests {
         shot(&mut harness, "other-rules.png");
         causes(&mut harness, "-other");
         harness.state_mut().viewer.as_mut().unwrap().set_ruleset(session.ruleset);
-        harness.state_mut().dialog = Some(Dialog::Settings);
+        harness.state_mut().panel = Some(Panel::Settings);
         harness.state_mut().problems.insert(1, "Folder not found: /mnt/old/osu!".into());
         shot(&mut harness, "settings.png");
         let press = |harness: &mut Harness<App>, place: egui::Pos2| {
@@ -795,32 +805,33 @@ mod tests {
         };
         // Each change is undone, because they are saved.
         let before = harness.state().settings.clone();
-        press(&mut harness, pos2(1554.0, 208.0));
+        press(&mut harness, pos2(534.0, 208.0));
         assert_ne!(harness.state().settings.show_border, before.show_border);
-        press(&mut harness, pos2(1554.0, 208.0));
-        press(&mut harness, pos2(1316.0, 415.0));
+        press(&mut harness, pos2(534.0, 208.0));
+        press(&mut harness, pos2(296.0, 415.0));
         assert_eq!(harness.state().settings.volume, 0.0);
         harness.state_mut().settings.volume = before.volume;
-        press(&mut harness, pos2(1392.0, 585.0));
+        press(&mut harness, pos2(372.0, 585.0));
         assert_eq!(harness.state().settings.after_finishing, Reaction::Nothing);
         harness.state_mut().settings = before.clone();
         harness.step();
-        press(&mut harness, pos2(1100.0, 765.0));
+        press(&mut harness, pos2(80.0, 765.0));
         harness.key_press(Key::Escape);
         harness.step();
-        assert!(harness.state().dialog.is_some(), "the first one only leaves the name");
+        assert!(harness.state().panel.is_some(), "the first one only leaves the name");
         harness.key_press(Key::Escape);
         harness.step();
-        assert!(harness.state().dialog.is_none() && harness.state().page == Page::Analyzer);
+        assert!(harness.state().panel.is_none() && harness.state().page == Page::Analyzer);
         assert!(harness.state().settings == before);
-        harness.state_mut().dialog = Some(Dialog::Settings);
+        harness.state_mut().panel = Some(Panel::Settings);
         harness.set_size(vec2(780.0, 500.0));
         shot(&mut harness, "settings-tiny.png");
         harness.set_size(vec2(1600.0, 900.0));
         harness.state_mut().problems.clear();
-        harness.state_mut().dialog = Some(Dialog::Help);
+        harness.state_mut().panel = None;
+        harness.state_mut().shows_help = true;
         shot(&mut harness, "help.png");
-        harness.state_mut().dialog = None;
+        harness.state_mut().shows_help = false;
         harness.state_mut().page = Page::Home;
         settle(&mut harness, |app| app.home.has_scores());
         harness.state_mut().settings.preview = PreviewStart::OnClick;
@@ -834,12 +845,12 @@ mod tests {
             shot(&mut harness, name);
         }
         let reached = position(&harness).expect("a click starts it");
-        harness.state_mut().dialog = Some(Dialog::Settings);
+        harness.state_mut().shows_help = true;
         harness.step();
         let paused = position(&harness);
         shot(&mut harness, "preview-paused.png");
-        assert_eq!(position(&harness), paused, "it waits behind the settings");
-        harness.state_mut().dialog = None;
+        assert_eq!(position(&harness), paused, "it waits behind the shortcuts");
+        harness.state_mut().shows_help = false;
         shot(&mut harness, "preview-again.png");
         assert!(position(&harness).unwrap() > reached);
         harness.state_mut().settings.preview = PreviewStart::Instantly;
@@ -908,10 +919,50 @@ mod tests {
             assert_eq!(harness.state().home.line_count(), lines, "the second one does not hide them");
             assert!(harness.state().page == Page::Home);
         }
+        let wheel = |harness: &mut Harness<App>, place: egui::Pos2| {
+            harness.hover_at(place);
+            harness.step();
+            harness.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -300.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            });
+            for _ in 0..30 {
+                harness.step();
+            }
+        };
+        // The same button opens the settings in both screens.
+        wheel(&mut harness, pos2(300.0, 500.0));
+        let scrolled = harness.state().home.scrolled();
+        assert!(scrolled > 0.0);
+        press(&mut harness, pos2(90.0, 30.0));
+        assert_eq!(harness.state().panel, Some(Panel::Settings));
+        shot(&mut harness, "home-settings.png");
+        wheel(&mut harness, pos2(300.0, 500.0));
+        shot(&mut harness, "home-settings-scrolled.png");
+        assert_eq!(harness.state().home.scrolled(), scrolled, "only the settings move");
+        press(&mut harness, pos2(150.0, 30.0));
+        assert_eq!(harness.state().panel, Some(Panel::Settings), "there is no third button here");
+        press(&mut harness, pos2(90.0, 30.0));
+        assert_eq!(harness.state().panel, None);
+        press(&mut harness, pos2(30.0, 30.0));
+        harness.step();
+        harness.step();
+        assert_eq!(harness.state().home.scrolled(), 0.0, "the house goes back to the top");
         for (size, name) in [(vec2(1100.0, 640.0), "home-small.png"), (vec2(780.0, 500.0), "home-tiny.png")] {
             harness.set_size(size);
             shot(&mut harness, name);
         }
+        harness.state_mut().page = Page::Analyzer;
+        harness.state_mut().page = Page::Home;
+        harness.state_mut().home.filter_everything(true);
+        for (size, name) in [(vec2(1000.0, 640.0), "home-filters.png"), (vec2(760.0, 480.0), "home-filters-tiny.png")] {
+            harness.set_size(size);
+            shot(&mut harness, name);
+        }
+        harness.state_mut().home.filter_everything(false);
         harness.state_mut().page = Page::Analyzer;
         for (size, name) in [
             (vec2(1100.0, 640.0), "small.png"),
@@ -955,35 +1006,39 @@ mod tests {
         press(&mut harness, pos2(1406.0, 856.0));
 
         // The panels slide, so they are somewhere in between for a moment.
-        press(&mut harness, pos2(90.0, 30.0));
-        assert!(harness.state().show_recent);
+        press(&mut harness, pos2(150.0, 30.0));
+        assert_eq!(harness.state().panel, Some(Panel::Recent));
         harness.render().expect("it can be drawn").save(folder.join("sliding.png")).unwrap();
         shot(&mut harness, "recent.png");
         let time = harness.state().viewer.as_ref().unwrap().clock.now();
-        harness.hover_at(pos2(180.0, 500.0));
-        harness.step();
-        harness.event(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: vec2(0.0, -300.0),
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Wheel,
-            modifiers: egui::Modifiers::NONE,
-        });
+        wheel(&mut harness, pos2(180.0, 500.0));
         shot(&mut harness, "recent-scrolled.png");
         assert_eq!(harness.state().viewer.as_ref().unwrap().clock.now(), time, "only the list moves");
+        // Opening one panel closes the other.
         press(&mut harness, pos2(90.0, 30.0));
-        assert!(!harness.state().show_recent);
+        assert_eq!(harness.state().panel, Some(Panel::Settings));
+        wheel(&mut harness, pos2(300.0, 500.0));
+        shot(&mut harness, "settings-scrolled.png");
+        assert_eq!(harness.state().viewer.as_ref().unwrap().clock.now(), time, "only the settings move");
+        // The bar at the bottom still works.
+        press(&mut harness, pos2(400.0, 850.0));
+        assert_ne!(harness.state().viewer.as_ref().unwrap().clock.now(), time);
+        assert_eq!(harness.state().panel, Some(Panel::Settings));
+        press(&mut harness, pos2(150.0, 30.0));
+        assert_eq!(harness.state().panel, Some(Panel::Recent));
+        press(&mut harness, pos2(150.0, 30.0));
+        assert_eq!(harness.state().panel, None);
         press(&mut harness, pos2(30.0, 30.0));
         assert!(harness.state().page == Page::Home);
         let first = harness.state().home.scores()[0].clone();
         let ctx = harness.ctx.clone();
         let app = harness.state_mut();
         app.page = Page::Analyzer;
-        app.show_recent = true;
+        app.panel = Some(Panel::Recent);
         app.arrive(first.replay, format!("{} [{}]", first.title, first.difficulty), Reaction::Load, &ctx);
         assert!(app.arrival.is_some(), "it does not replace what is being watched");
         shot(&mut harness, "arrival.png");
         press(&mut harness, pos2(180.0, 90.0));
-        assert!(!harness.state().show_recent, "opening a play closes the panel");
+        assert_eq!(harness.state().panel, None, "opening a play closes the panel");
     }
 }

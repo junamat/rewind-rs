@@ -28,7 +28,6 @@ fn event_colour(kind: EventKind) -> Color32 {
 pub enum Action {
     Open,
     Screenshot,
-    Settings,
     Help,
 }
 
@@ -311,7 +310,6 @@ fn more_menu(ui: &mut Ui, rect: Rect, settings: &mut Settings) -> Option<Action>
             settings.show_panels = !settings.show_panels;
         }
         menu_line(ui);
-        act(ui, "Settings", "", Action::Settings);
         act(ui, "Shortcuts", "", Action::Help);
     });
     action

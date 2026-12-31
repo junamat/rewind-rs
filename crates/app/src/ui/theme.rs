@@ -144,6 +144,24 @@ pub fn slide(ctx: &egui::Context, panel: &str, open: bool) -> f32 {
     1.0 - left.powi(3)
 }
 
+/// For lists where nothing else says that there is more.
+pub fn always_show_scroll_bar(ui: &mut Ui) {
+    ui.spacing_mut().scroll = egui::style::ScrollStyle {
+        foreground_color: false,
+        bar_width: 5.0,
+        floating_width: 5.0,
+        bar_outer_margin: 4.0,
+        dormant_handle_opacity: 1.0,
+        active_handle_opacity: 1.0,
+        interact_handle_opacity: 1.0,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.0,
+        ..egui::style::ScrollStyle::floating()
+    };
+    let widgets = &mut ui.visuals_mut().widgets;
+    (widgets.inactive.bg_fill, widgets.hovered.bg_fill, widgets.active.bg_fill) = (OUTLINE, SECONDARY, TEXT);
+}
+
 /// An icon without a frame, which gets a square behind it under the pointer.
 pub fn icon_button(ui: &mut Ui, glyph: &str, size: f32, tint: Color32, tooltip: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size + 14.0), Sense::click());

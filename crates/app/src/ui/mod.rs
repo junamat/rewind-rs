@@ -1,4 +1,5 @@
 pub mod analyzer;
+pub mod corner;
 pub mod dialogs;
 pub mod home;
 pub mod hud;

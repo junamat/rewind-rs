@@ -1,5 +1,6 @@
 //! The first screen: every play that can be opened, day by day, and the details of the chosen one.
 
+use super::corner;
 use super::hud;
 use super::preview::{Contents, Preview};
 use super::theme::*;
@@ -22,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-const BAR_HEIGHT: f32 = 60.0;
+const BAR_HEIGHT: f32 = corner::BUTTON;
 const ROW: f32 = 58.0;
 const DAY: f32 = 34.0;
 /// Thumbnails kept in memory, a few screens' worth.
@@ -33,8 +34,16 @@ const WHOLE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 pub enum Action {
     Open(PathBuf),
     Browse,
-    Settings,
     Help,
+}
+
+/// What is over the library, and keeps it from using the keyboard.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Cover {
+    Nothing,
+    /// The selected play is still in sight.
+    Panel,
+    Everything,
 }
 
 /// A line of the list.
@@ -144,6 +153,10 @@ impl Home {
         self.focus_search = true;
     }
 
+    pub fn go_to_top(&mut self) {
+        self.scroll_to_top = true;
+    }
+
     /// Returns whether there was something to clear.
     pub fn clear_search(&mut self) -> bool {
         if self.filter.search.is_empty() {
@@ -237,6 +250,17 @@ impl Home {
 
     /// Where to click, in a window of 900 points, to see the tries of a map.
     #[cfg(test)]
+    pub fn filter_everything(&mut self, on: bool) {
+        (self.filter.with_misses, self.filter.today) = (on, on);
+        self.arrange();
+    }
+
+    #[cfg(test)]
+    pub fn scrolled(&self) -> f32 {
+        self.scroll
+    }
+
+    #[cfg(test)]
     pub fn is_preview_ready(&self) -> bool {
         let chosen = self.chosen();
         self.details.as_ref().is_some_and(|d| d.is_complete && Some(d.replay.as_path()) == chosen)
@@ -280,7 +304,7 @@ impl Home {
         rect: Rect,
         settings: &Settings,
         clients: &Clients,
-        keyboard: bool,
+        cover: Cover,
         target: TextureFormat,
     ) -> Option<Action> {
         self.frame += 1;
@@ -289,11 +313,12 @@ impl Home {
             let handle = image.map(|i| ui.ctx().load_texture("thumbnail", i, Default::default()));
             self.textures.insert(path, Texture { handle, last_used: self.frame });
         }
-        let mut action = if keyboard { self.keyboard(ui) } else { None };
+        let mut action = if cover == Cover::Nothing { self.keyboard(ui) } else { None };
         // Narrow windows open plays directly, without showing their details first.
         let side = match rect.width() {
             w if w >= 1240.0 => 440.0,
-            w if w >= 960.0 => 340.0,
+            // Less than this does not leave enough room for the search.
+            w if w >= 1080.0 => 340.0,
             _ => 0.0,
         };
         let main = rect.with_max_x(rect.right() - side);
@@ -306,7 +331,7 @@ impl Home {
         }
         if side > 0.0 {
             self.follow_selection(ui.ctx(), clients);
-            let is_active = keyboard && ui.input(|i| i.focused);
+            let is_active = cover != Cover::Everything && ui.input(|i| i.focused);
             action = self.panel(ui, rect.with_min_x(main.right()), settings, is_active, target).or(action);
         }
         // Last, because the search field asks to be scrolled into view, and any list after it obeys.
@@ -327,12 +352,17 @@ impl Home {
         row.spacing_mut().item_spacing.x = 0.0;
         let (dots, _) = row.allocate_exact_size(vec2(52.0, BAR_HEIGHT), Sense::hover());
         action = self.menu(&mut row, dots).or(action);
-        if tab(&mut row, "Open .osr", medium(15.0), None).clicked() {
-            action = Some(Action::Browse);
-        }
         let enabled: Vec<&Folder> = folders.iter().filter(|f| f.enabled).collect();
         if self.filter.source.as_ref().is_some_and(|s| !enabled.iter().any(|f| f.name == *s)) {
             self.filter.source = None;
+        }
+        let is_narrow = rect.width() < 900.0;
+        row.spacing_mut().button_padding.x = if is_narrow { 12.0 } else { 20.0 };
+        // It also has a shortcut, so it leaves its place to the search when many filters are on.
+        if !(is_narrow && self.filter.with_misses && self.filter.today)
+            && tab(&mut row, "Open .osr", medium(15.0), None).clicked()
+        {
+            action = Some(Action::Browse);
         }
         // With a single folder there is nothing to choose. The layout goes from right to left.
         if enabled.len() > 1 {
@@ -352,22 +382,23 @@ impl Home {
                 *on = false;
             }
         }
-        let field = rect.with_max_x(row.min_rect().left());
+        let field = rect.with_min_x(rect.left() + corner::IN_LIBRARY).with_max_x(row.min_rect().left());
         self.search_field(ui, field);
         action
     }
 
     fn search_field(&mut self, ui: &mut Ui, rect: Rect) {
         let painter = ui.painter();
-        let glass = pos2(rect.left() + 28.5, rect.center().y - 1.5);
+        let glass = pos2(rect.left() + 20.5, rect.center().y - 1.5);
         let stroke = Stroke::new(2.0, TEXT);
         painter.circle_stroke(glass, 6.0, stroke);
         painter.line_segment([glass + vec2(4.5, 4.5), glass + vec2(9.5, 9.5)], stroke);
         let inner = Rect::from_min_max(
-            pos2(rect.left() + 52.0, rect.center().y - 13.0),
+            pos2(rect.left() + 44.0, rect.center().y - 13.0),
             pos2(rect.right() - 8.0, rect.center().y + 13.0),
         );
-        let hint = egui::RichText::new("Search a title, difficulty or +mods").font(regular(17.0)).color(SECONDARY);
+        let hint = if inner.width() < 290.0 { "Search" } else { "Search a title, difficulty or +mods" };
+        let hint = egui::RichText::new(hint).font(regular(17.0)).color(SECONDARY);
         let edit = egui::TextEdit::singleline(&mut self.filter.search)
             .font(regular(17.0))
             .hint_text(hint)
@@ -411,9 +442,6 @@ impl Home {
                 }
             }
             menu_line(ui);
-            if menu_item(ui, None, "Settings", "") {
-                action = Some(Action::Settings);
-            }
             if menu_item(ui, None, "Shortcuts", "") {
                 action = Some(Action::Help);
             }
@@ -781,7 +809,8 @@ enum Click {
 /// A part of the bar at the top. The current one of a set has a line below.
 fn tab(ui: &mut Ui, label: &str, font: FontId, on: Option<bool>) -> egui::Response {
     let text = ui.painter().layout_no_wrap(label.into(), font, Color32::PLACEHOLDER);
-    let (rect, response) = ui.allocate_exact_size(vec2(text.size().x + 40.0, BAR_HEIGHT), Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(text.size().x + ui.spacing().button_padding.x * 2.0, BAR_HEIGHT), Sense::click());
     let ink = if on == Some(false) && !response.hovered() { SECONDARY } else { TEXT };
     hover_square(ui, rect, &response);
     ui.painter().galley_with_override_text_color(rect.center() - text.size() * 0.5, text, ink);
