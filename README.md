@@ -1,0 +1,81 @@
+# rewind-rs
+
+A replay analyzer for osu!standard that tells you **why** you missed. It is a rebuild in Rust of
+[abstrakt8/rewind](https://github.com/abstrakt8/rewind), and works with osu!lazer and osu!stable.
+
+![A miss explained in the analyzer](docs/analyzer.png)
+
+## What it does
+
+- Reads your plays straight from osu!lazer's and osu!stable's own files, without exporting anything.
+  It never writes to them.
+- Plays the replay with its song at any speed, frame by frame if you want.
+- Names the cause of every miss:
+
+  | Aim | | Tapping | |
+  |---|---|---|---|
+  | overaim | went past the note | no tap | on the note, but no key was pressed |
+  | underaim | stopped short of it | early tap | tapped too early to score |
+  | sideways | off to one side | late tap | tapped after the hit window |
+  | early aim | left before the tap | notelock | an earlier note was still blocking it |
+  | late aim | arrived after the tap | extra tap | second tap for the previous note |
+  | | | stuck key | a key was still held from before |
+
+- Shows the keys around each note, aim relative to the direction of the movement, hit errors, slider
+  breaks, missed ticks and slider ends, and jumps between misses, breaks, 50s and 100s.
+
+## Download
+
+Get the latest build from the [releases](https://github.com/junamat/rewind-rs/releases), or from the
+artifacts of the last successful [build](https://github.com/junamat/rewind-rs/actions).
+
+It needs a graphics card with Vulkan, or DirectX 12 on Windows.
+
+## Shortcuts
+
+| | |
+|---|---|
+| `Space` | Play or pause |
+| `Q` / `E` | Previous or next event on the timeline |
+| `A` / `D`, `←` / `→` | One frame back or forward (`Ctrl`: 1 ms, `Shift`: 1 s) |
+| `W` / `S`, `↑` / `↓` | Faster or slower |
+| Wheel | Move through the replay (`Alt`: zoom the key overlay) |
+| `F` / `H` / `M` | Hidden / panels / mute |
+| `Ctrl+O` | Open a replay |
+
+You can also drop an `.osr` on the window or pass it as an argument.
+
+## How accurate it is
+
+Replays only store the cursor and the keys, so the hits are simulated again with the rules of the
+client. The analyzer shows the simulated counts next to the stored ones. Compared with the plays of
+one player:
+
+| | Wrong judgements per 1,000 |
+|---|---|
+| osu!lazer | under 0.6 in nearly every version, mostly slider ends |
+| osu!stable plays | 1.6 to 3.6 |
+
+osu!stable's rules are an approximation deduced from osu!lazer's Classic mod and from stored results.
+Beatmaps that abuse the format (Aspire) can differ a lot, and mods that move objects at random or
+change the controls, such as Random, Target Practice or Relax, are not simulated. The analyzer warns
+about those. `cargo run --release -p rewind-library --example check` repeats the comparison with your
+own plays.
+
+## Building
+
+You need a recent stable Rust. On Linux, also ALSA's headers (`libasound2-dev` or `alsa-lib`).
+
+```sh
+cargo run --release -p rewind-rs
+```
+
+The code is split in three crates: `core` has the parsers, the simulation and the analysis; `library`
+finds plays and beatmaps on the computer; `app` is the interface, with egui and its own wgpu renderer.
+
+## Credits
+
+- [abstrakt8/rewind](https://github.com/abstrakt8/rewind) (MIT), whose design and ideas this follows.
+- [ppy/osu](https://github.com/ppy/osu) (MIT), the source of the rules and formulas.
+
+This project is not affiliated with osu! or ppy. MIT licensed.
