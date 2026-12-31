@@ -38,7 +38,13 @@ impl Library {
                     clients.push(client);
                     positions.push(n);
                 }
-                Err(e) => _ = sender.send(News::Problem(n, format!("Could not open {}: {e}", folder.name))),
+                Err(e) => {
+                    let text = match folder.path.exists() {
+                        true => format!("Could not open {}: {e}", folder.name),
+                        false => format!("Folder not found: {}", folder.path.display()),
+                    };
+                    let _ = sender.send(News::Problem(n, text));
+                }
             }
         }
         let clients: Clients = Arc::new(clients);
