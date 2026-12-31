@@ -114,6 +114,13 @@ impl Timeline {
         self.times.partition_point(|&t| t <= time).checked_sub(1).map_or_else(Totals::default, |i| self.totals[i])
     }
 
+    /// The combo that has just been lost, until the next hit starts a new one.
+    pub fn lost_combo(&self, time: f64) -> Option<u32> {
+        let seen = &self.totals[..self.times.partition_point(|&t| t <= time)];
+        let now = seen.last()?;
+        (now.combo == 0).then(|| seen.iter().rev().map(|t| t.combo).find(|&c| c > 0)).flatten()
+    }
+
     pub fn last(&self) -> Totals {
         self.totals.last().copied().unwrap_or_default()
     }

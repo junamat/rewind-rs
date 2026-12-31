@@ -6,7 +6,7 @@
 use crate::math::Vec2;
 use crate::playable::{HitObject, Playable};
 use crate::replay::Replay;
-use crate::sim::{Judgement, Outcome, Part, Press, PressTarget, Rules, Simulation};
+use crate::sim::{Judgement, Outcome, Part, Press, PressTarget, Rules, Side, Simulation};
 
 /// When the cursor was on the note this close to the tap, the problem was timing, not distance.
 /// It is one frame at 60 Hz: any longer and it hides most of the overaim and underaim.
@@ -102,6 +102,20 @@ pub struct AimError {
     pub across: f32,
 }
 
+/// The numbers behind the cause of a miss.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Detail {
+    Nothing,
+    /// From the cursor to the edge of the note, in circle radii.
+    Distance(f32),
+    /// Real milliseconds. What they measure depends on the cause.
+    Time(f64),
+    /// The earlier note that blocked this one.
+    Pending(usize),
+    /// The press that stayed down.
+    Held(usize),
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Miss {
     pub object: usize,
@@ -113,6 +127,52 @@ pub struct Miss {
     /// Where the cursor was at the tap, or at the time of the note without one.
     pub cursor: Vec2,
     pub aim: AimError,
+    pub detail: Detail,
+}
+
+impl Miss {
+    /// Explains the miss in a few words, like "34% past the edge".
+    pub fn sentence(&self, map: &Playable, sim: &Simulation, rules: &Rules) -> String {
+        let number = |object: usize| map.objects[object].combo_number;
+        match (self.cause, self.detail) {
+            (Cause::Overaim, Detail::Distance(d)) => format!("{:.0}% past the edge", d * 100.0),
+            (Cause::Underaim, Detail::Distance(d)) => format!("{:.0}% short of the edge", d * 100.0),
+            (_, Detail::Distance(d)) => format!("{:.0}% to the side", d * 100.0),
+            (Cause::EarlyAim, Detail::Time(t)) => format!("left {t:.0} ms before the tap"),
+            (Cause::LateAim, Detail::Time(t)) => format!("arrived {t:.0} ms after the tap"),
+            (Cause::EarlyTap, Detail::Time(t)) => format!("{t:.0} ms before the note"),
+            (Cause::LateTap, Detail::Time(t)) => match t - rules.windows.meh / rules.rate {
+                closed if closed > 0.0 => format!("{closed:.0} ms after the hit window"),
+                _ => format!("{t:.0} ms after the note"),
+            },
+            (_, Detail::Time(t)) => format!("{t:.0} ms after the last tap"),
+            (_, Detail::Pending(object)) => format!("note {} was still pending", number(object)),
+            (_, Detail::Held(press)) => match sim.presses[press].target {
+                PressTarget::Judged(object) => {
+                    format!("{} held since note {}", key(sim.presses[press].side), number(object))
+                }
+                _ => format!("{} held since before", key(sim.presses[press].side)),
+            },
+            (_, Detail::Nothing) => "on the note, no key pressed".into(),
+        }
+    }
+
+    /// The same as [`Miss::sentence`] when there is only room for a number.
+    pub fn figure(&self, map: &Playable, sim: &Simulation) -> String {
+        match (self.cause, self.detail) {
+            (_, Detail::Distance(d)) => format!("{:.0}%", d * 100.0),
+            (Cause::EarlyTap, Detail::Time(t)) => format!("−{t:.0} ms"),
+            (Cause::LateTap, Detail::Time(t)) => format!("+{t:.0} ms"),
+            (_, Detail::Time(t)) => format!("{t:.0} ms"),
+            (_, Detail::Pending(object)) => format!("note {}", map.objects[object].combo_number),
+            (_, Detail::Held(press)) => key(sim.presses[press].side).into(),
+            (_, Detail::Nothing) => String::new(),
+        }
+    }
+}
+
+fn key(side: Side) -> &'static str {
+    if side == Side::Left { "K1" } else { "K2" }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -242,7 +302,7 @@ impl Context<'_> {
         let cause = match press {
             Some(p) => self.explain_tap(i, p, aim),
             None if self.was_inside(i, note.time - self.rules.windows.meh, note.time + self.rules.windows.meh) => {
-                if self.has_stuck_key(i) {
+                if self.stuck_key(i).is_some() {
                     Cause::StuckKey
                 } else if let Some(late) = self.late_tap(i) {
                     press = Some(late);
@@ -253,7 +313,40 @@ impl Context<'_> {
             }
             None => geometric_cause(aim),
         };
-        Miss { object: i, time: j.time, cause, press, cursor, aim }
+        let detail = self.detail(i, cause, press, aim);
+        Miss { object: i, time: j.time, cause, press, cursor, aim, detail }
+    }
+
+    fn detail(&self, i: usize, cause: Cause, press: Option<usize>, aim: AimError) -> Detail {
+        let note = self.map.objects[i].time;
+        let presses = &self.sim.presses;
+        let rate = self.rules.rate;
+        let since = |from: f64| press.map_or(Detail::Nothing, |p| Detail::Time((presses[p].time - from).abs() / rate));
+        match cause {
+            Cause::Overaim | Cause::Underaim | Cause::Sideways => {
+                Detail::Distance((aim.along.hypot(aim.across) - 1.0).max(0.0))
+            }
+            Cause::EarlyAim => self.crossing(i, press, -STEP).map_or(Detail::Nothing, since),
+            Cause::LateAim => self.crossing(i, press, STEP).map_or(Detail::Nothing, since),
+            Cause::EarlyTap | Cause::LateTap => since(note),
+            Cause::ExtraTap => press.and_then(|p| p.checked_sub(1)).map_or(Detail::Nothing, |p| since(presses[p].time)),
+            Cause::NoteLock => {
+                let tap = press.map_or(note, |p| presses[p].time);
+                let pending = |j: &&Judgement| j.object < i && j.time > tap && is_note(self.map, j);
+                let blocker = self.sim.judgements.iter().filter(pending).map(|j| j.object).max();
+                blocker.map_or(Detail::Nothing, Detail::Pending)
+            }
+            Cause::StuckKey => self.stuck_key(i).map_or(Detail::Nothing, Detail::Held),
+            Cause::NoTap => Detail::Nothing,
+        }
+    }
+
+    /// When the cursor was on the note closest to the tap, looking back or ahead in small steps.
+    fn crossing(&self, i: usize, press: Option<usize>, step: f64) -> Option<f64> {
+        let tap = self.sim.presses[press?].time;
+        let steps = (AIM_TIMING * self.rules.rate / STEP).ceil() as usize;
+        let inside = |t: &f64| self.replay.cursor_at(*t).is_some_and(|c| self.is_inside(i, c));
+        (0..=steps).map(|n| tap + n as f64 * step).find(inside)
     }
 
     fn explain_tap(&self, i: usize, p: usize, aim: AimError) -> Cause {
@@ -313,15 +406,18 @@ impl Context<'_> {
         other < i && self.sim.presses[p].time - previous.time < gap * 0.5
     }
 
-    /// Whether a key pressed for something earlier stayed down for as long as this note could be hit.
-    fn has_stuck_key(&self, i: usize) -> bool {
+    /// The key pressed for something earlier that stayed down for as long as this note could be hit.
+    fn stuck_key(&self, i: usize) -> Option<usize> {
         let note = &self.map.objects[i];
         let from = note.time - self.rules.windows.ok;
         let to = note.time + self.rules.windows.ok;
         // Holding a slider up to its end is what the player should do.
         let holding_slider = self.map.objects[..i].iter().rev().take(4).any(|o| !is_circle(o) && o.end_time > from);
         let held = |p: &Press| p.time < from && p.release > to;
-        !holding_slider && self.sim.presses.iter().take_while(|p| p.time < from).any(held)
+        if holding_slider {
+            return None;
+        }
+        self.sim.presses.iter().take_while(|p| p.time < from).position(held)
     }
 
     fn late_tap(&self, i: usize) -> Option<usize> {
@@ -460,6 +556,53 @@ mod tests {
             (1350.0, x, y, false, false),
             (1470.0, x, y, false, false),
         ])
+    }
+
+    fn sentences(ruleset: Ruleset, map: &str, frames: &[(f64, f32, f32, bool, bool)]) -> Vec<(String, String)> {
+        let map = Playable::new(&Beatmap::parse(map.as_bytes()).unwrap(), &Mods::default());
+        let replay = replay(frames, Mods::default());
+        let rules = Rules::under(ruleset, &map, &replay.mods, &replay);
+        let sim = simulate(&map, &replay, rules);
+        let misses = Analysis::new(&map, &replay, &sim, &rules).misses;
+        misses.iter().map(|m| (m.sentence(&map, &sim, &rules), m.figure(&map, &sim))).collect()
+    }
+
+    #[test]
+    fn misses_are_explained_with_numbers() {
+        let say = |ruleset, map: &str, frames: &[_], expected: &[(&str, &str)]| {
+            let found = sentences(ruleset, map, frames);
+            assert_eq!(found.iter().map(|(s, f)| (s.as_str(), f.as_str())).collect::<Vec<_>>(), expected);
+        };
+        // The radius is 36.48, so 54.72 is one and a half times as much.
+        let frames = [
+            (0.0, 100.0, 100.0, true, false),
+            (1000.0, 100.0, 100.0, false, true),
+            (1050.0, 100.0, 100.0, false, false),
+            (1300.0, 354.72, 100.0, true, false),
+            (1350.0, 354.72, 100.0, false, false),
+            (1600.0, 300.0, 300.0, true, false),
+            (1900.0, 300.0, 300.0, false, false),
+        ];
+        say(Ruleset::Lazer, MAP, &frames, &[("50% past the edge", "50%")]);
+        let held = [
+            (0.0, 100.0, 100.0, false, false),
+            (1000.0, 100.0, 100.0, true, false),
+            (1100.0, 300.0, 100.0, true, false),
+            (1500.0, 300.0, 100.0, false, false),
+            (1600.0, 300.0, 300.0, true, false),
+            (1900.0, 300.0, 300.0, false, false),
+        ];
+        say(Ruleset::Lazer, MAP, &held, &[("K1 held since note 1", "K1")]);
+        let blocked = [
+            (0.0, 100.0, 100.0, false, false),
+            (1040.0, 100.0, 100.0, false, false),
+            (1100.0, 300.0, 100.0, true, false),
+            (1120.0, 300.0, 100.0, false, false),
+            (1600.0, 300.0, 300.0, true, false),
+            (1900.0, 300.0, 300.0, false, false),
+        ];
+        let expected = [("on the note, no key pressed", ""), ("note 1 was still pending", "note 1")];
+        say(Ruleset::Stable, &MAP.replace("300,100,1300", "300,100,1100"), &blocked, &expected);
     }
 
     #[test]
