@@ -1,0 +1,12 @@
+[package]
+name = "rewind-library"
+description = "Finds osu!stable and osu!lazer replays, beatmaps and songs on disk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rewind-core.workspace = true
+memmap2 = "0.9"
+dirs = "6"
