@@ -1,28 +1,43 @@
-//! rewind's look: Material's dark theme with Roboto and a light blue accent.
+//! Colours, fonts and controls. Everything is flat, and colour is only used where it means something.
 
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Painter, Rect, Response,
-    Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Align2, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2, Rect,
+    Response, Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
+use rewind_core::sim::Ruleset;
 use std::sync::Arc;
 
 pub use egui_phosphor::fill as icon;
 
-pub const BACKGROUND: Color32 = Color32::from_rgb(18, 18, 18);
-pub const PAPER: Color32 = Color32::from_rgb(30, 30, 30);
-pub const RAISED: Color32 = Color32::from_rgb(44, 44, 44);
-pub const PRIMARY: Color32 = Color32::from_rgb(144, 202, 249);
-pub const TEXT: Color32 = Color32::WHITE;
-pub const SECONDARY: Color32 = Color32::from_rgb(179, 179, 179);
-pub const DISABLED: Color32 = Color32::from_rgb(120, 120, 120);
-pub const DIVIDER: Color32 = Color32::from_rgb(48, 48, 48);
-pub const RADIUS: u8 = 8;
+pub const BACKGROUND: Color32 = Color32::from_rgb(20, 22, 28);
+pub const PANEL: Color32 = Color32::from_rgb(27, 30, 39);
+pub const SELECTED: Color32 = Color32::from_rgb(51, 57, 75);
+pub const BAR: Color32 = Color32::from_rgb(15, 17, 22);
+pub const LINE: Color32 = Color32::from_rgb(44, 49, 64);
+/// Parts of a graph or a picture that are not there yet.
+pub const EMPTY: Color32 = Color32::from_rgb(52, 58, 74);
+pub const TEXT: Color32 = Color32::from_rgb(236, 238, 244);
+pub const SECONDARY: Color32 = Color32::from_rgb(163, 169, 187);
+/// Secondary text of the analyzer.
+pub const MUTED: Color32 = Color32::from_rgb(148, 155, 176);
+pub const ACCENT: Color32 = Color32::from_rgb(255, 102, 171);
+pub const ACCENT_INK: Color32 = Color32::from_rgb(43, 7, 25);
+pub const WARNING: Color32 = Color32::from_rgb(255, 183, 77);
 
 /// Animation time of hover effects, in seconds.
 const HOVER: f32 = 0.12;
 
 pub fn medium(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("medium".into()))
+}
+
+pub fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("bold".into()))
+}
+
+/// The lettering of each client.
+pub fn brand(ruleset: Ruleset, size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(ruleset.name().into()))
 }
 
 pub fn regular(size: f32) -> FontId {
@@ -48,6 +63,7 @@ pub fn install(ctx: &egui::Context) {
     };
     add("roboto", damascene_fonts_roboto::ROBOTO_REGULAR);
     add("roboto-medium", damascene_fonts_roboto::ROBOTO_MEDIUM);
+    add("roboto-bold", damascene_fonts_roboto::ROBOTO_BOLD);
     fonts.font_data.insert("phosphor".into(), Arc::new(egui_phosphor::Variant::Fill.font_data()));
     // The built-in fonts stay as a fallback for characters that Roboto lacks.
     let mut fallback = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
@@ -55,6 +71,9 @@ pub fn install(ctx: &egui::Context) {
     let family = |first: &str| std::iter::once(first.to_owned()).chain(fallback.iter().cloned()).collect::<Vec<_>>();
     fonts.families.insert(FontFamily::Proportional, family("roboto"));
     fonts.families.insert(FontFamily::Name("medium".into()), family("roboto-medium"));
+    for name in ["bold", "lazer", "stable"] {
+        fonts.families.insert(FontFamily::Name(name.into()), family("roboto-bold"));
+    }
     fonts.families.insert(FontFamily::Name("icons".into()), vec!["phosphor".into()]);
     ctx.set_fonts(fonts);
 
@@ -76,106 +95,97 @@ pub fn install(ctx: &egui::Context) {
 
         let visuals = &mut style.visuals;
         visuals.panel_fill = BACKGROUND;
-        visuals.window_fill = Color32::from_rgb(36, 36, 36);
-        visuals.window_stroke = Stroke::NONE;
-        visuals.window_corner_radius = CornerRadius::same(RADIUS);
-        visuals.menu_corner_radius = CornerRadius::same(RADIUS);
-        visuals.extreme_bg_color = Color32::from_rgb(24, 24, 24);
+        visuals.window_fill = PANEL;
+        visuals.window_stroke = Stroke::new(1.0, LINE);
+        visuals.window_corner_radius = CornerRadius::ZERO;
+        visuals.menu_corner_radius = CornerRadius::ZERO;
+        visuals.window_shadow = egui::Shadow::NONE;
+        visuals.popup_shadow = egui::Shadow::NONE;
+        visuals.extreme_bg_color = BAR;
         visuals.override_text_color = Some(TEXT);
-        visuals.selection.bg_fill = faded(PRIMARY, 0.35);
-        visuals.selection.stroke = Stroke::new(1.0, PRIMARY);
-        visuals.handle_shape = egui::style::HandleShape::Circle;
+        visuals.selection.bg_fill = SELECTED;
+        visuals.selection.stroke = Stroke::new(1.0, TEXT);
+        visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.4 };
         visuals.slider_trailing_fill = true;
         let widgets = &mut visuals.widgets;
         for w in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
-            w.corner_radius = CornerRadius::same(4);
+            w.corner_radius = CornerRadius::ZERO;
             w.bg_stroke = Stroke::NONE;
             w.expansion = 0.0;
         }
-        widgets.inactive.weak_bg_fill = Color32::from_rgb(52, 52, 52);
-        widgets.inactive.bg_fill = Color32::from_rgb(70, 70, 70);
-        widgets.hovered.weak_bg_fill = Color32::from_rgb(64, 64, 64);
-        widgets.hovered.bg_fill = Color32::from_rgb(84, 84, 84);
-        widgets.active.weak_bg_fill = Color32::from_rgb(76, 76, 76);
-        widgets.active.bg_fill = PRIMARY;
+        widgets.inactive.weak_bg_fill = LINE;
+        widgets.inactive.bg_fill = EMPTY;
+        widgets.hovered.weak_bg_fill = SELECTED;
+        widgets.hovered.bg_fill = Color32::from_rgb(74, 82, 105);
+        widgets.active.weak_bg_fill = SELECTED;
+        widgets.active.bg_fill = TEXT;
+        widgets.open.weak_bg_fill = SELECTED;
     });
 }
 
-pub fn paper(painter: &Painter, rect: Rect) {
-    painter.rect_filled(rect, RADIUS, PAPER);
-}
-
-/// A translucent card over the playfield.
-pub fn glass(painter: &Painter, rect: Rect) {
-    painter.rect(
-        rect,
-        RADIUS,
-        Color32::from_rgba_unmultiplied(20, 20, 22, 190),
-        Stroke::new(1.0, Color32::from_white_alpha(14)),
-        StrokeKind::Inside,
-    );
-}
-
-/// Material's round icon button.
+/// An icon without a frame, which gets a square behind it under the pointer.
 pub fn icon_button(ui: &mut Ui, glyph: &str, size: f32, tint: Color32, tooltip: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size + 14.0), Sense::click());
-    paint_icon_button(ui, rect, &response, glyph, size, tint);
+    hover_square(ui, rect, &response);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icons(size), tint);
     response.on_hover_text(tooltip)
 }
 
-pub fn paint_icon_button(ui: &Ui, rect: Rect, response: &Response, glyph: &str, size: f32, tint: Color32) {
+pub fn hover_square(ui: &Ui, rect: Rect, response: &Response) {
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), HOVER);
-    let painter = ui.painter();
     if hover > 0.0 {
-        painter.circle_filled(rect.center(), rect.width() * 0.5, Color32::from_white_alpha((22.0 * hover) as u8));
+        ui.painter().rect_filled(rect, 0, Color32::from_white_alpha((20.0 * hover) as u8));
     }
-    painter.text(rect.center(), Align2::CENTER_CENTER, glyph, icons(size), tint);
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
 }
 
-/// Like [`icon_button`], with a thin cross, which the icon font only has inside of a box.
+/// Three dots that open a menu.
+pub fn dots_button(ui: &mut Ui, rect: Rect) -> Response {
+    let response = ui.interact(rect, ui.scope_id().with("menu"), Sense::click());
+    hover_square(ui, rect, &response);
+    for i in -1..=1 {
+        ui.painter().circle_filled(rect.center() + vec2(0.0, i as f32 * 7.0), 2.0, TEXT);
+    }
+    response.on_hover_text("Menu")
+}
+
+/// A line of a menu, with the key that does the same.
+pub fn menu_item(ui: &mut Ui, on: bool, label: &str, shortcut: &str) -> bool {
+    ui.add(egui::Button::selectable(on, label).shortcut_text(shortcut)).clicked()
+}
+
+/// A thin cross, which the icon font only has inside of a box.
 pub fn close_button(ui: &mut Ui, size: f32, tooltip: &str) -> Response {
     let response = icon_button(ui, "", size, SECONDARY, tooltip);
-    let (center, arm) = (response.rect.center(), size * 0.32);
-    let stroke = Stroke::new(1.8, SECONDARY);
-    ui.painter().line_segment([center - vec2(arm, arm), center + vec2(arm, arm)], stroke);
-    ui.painter().line_segment([center - vec2(arm, -arm), center + vec2(arm, -arm)], stroke);
+    cross(ui.painter(), response.rect.center(), size * 0.32, Stroke::new(1.8, SECONDARY));
     response
 }
 
-/// Material's contained button.
-pub fn button(ui: &mut Ui, glyph: &str, label: &str) -> Response {
-    let text = ui.painter().layout_no_wrap(label.into(), medium(14.0), Color32::from_rgb(16, 24, 32));
-    let size = vec2(text.size().x + 50.0, 36.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+pub fn cross(painter: &Painter, at: Pos2, arm: f32, stroke: Stroke) {
+    painter.line_segment([at - vec2(arm, arm), at + vec2(arm, arm)], stroke);
+    painter.line_segment([at - vec2(arm, -arm), at + vec2(arm, -arm)], stroke);
+}
+
+/// The main thing to do on a screen.
+pub fn main_button(ui: &Ui, rect: Rect, label: &str, size: f32) -> Response {
+    let response = ui.interact(rect, ui.scope_id().with(label), Sense::click());
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), HOVER);
-    let fill = PRIMARY.lerp_to_gamma(Color32::from_rgb(100, 181, 246), hover);
-    let ink = Color32::from_rgb(16, 24, 32);
-    ui.painter().rect_filled(rect, 4, fill);
-    ui.painter().text(pos2(rect.left() + 22.0, rect.center().y), Align2::CENTER_CENTER, glyph, icons(18.0), ink);
-    ui.painter().galley(pos2(rect.left() + 36.0, rect.center().y - text.size().y * 0.5), text, ink);
+    ui.painter().rect_filled(rect, 0, ACCENT.lerp_to_gamma(Color32::WHITE, 0.18 * hover));
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, bold(size), ACCENT_INK);
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     response
 }
 
-/// A pill that can be switched on and off.
-pub fn chip(ui: &mut Ui, label: &str, tint: Color32, on: bool) -> Response {
-    let text = ui.painter().layout_no_wrap(label.into(), medium(12.0), Color32::PLACEHOLDER);
-    let (rect, response) = ui.allocate_exact_size(text.size() + vec2(18.0, 10.0), Sense::click());
-    let state = ui.ctx().animate_bool_with_time(response.id, on, HOVER);
-    let hover = if response.hovered() { 0.08 } else { 0.0 };
-    ui.painter().rect(
-        rect,
-        (rect.height() * 0.5) as u8,
-        faded(tint, 0.20 * state + hover),
-        Stroke::new(1.0, faded(tint, 0.25 + 0.45 * state)),
-        StrokeKind::Inside,
-    );
-    let ink = DISABLED.lerp_to_gamma(TEXT, state);
+/// One of several choices next to each other.
+pub fn choice(ui: &mut Ui, label: &str, font: FontId, on: bool) -> Response {
+    let text = ui.painter().layout_no_wrap(label.into(), font, Color32::PLACEHOLDER);
+    let (rect, response) = ui.allocate_exact_size(vec2(text.size().x + 20.0, 28.0), Sense::click());
+    ui.painter().rect_filled(rect, 0, if on { SELECTED } else { Color32::TRANSPARENT });
+    let ink = if on || response.hovered() { TEXT } else { SECONDARY };
     ui.painter().galley_with_override_text_color(rect.center() - text.size() * 0.5, text, ink);
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -183,27 +193,35 @@ pub fn chip(ui: &mut Ui, label: &str, tint: Color32, on: bool) -> Response {
     response
 }
 
-/// Material's switch.
 pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
-    let (rect, mut response) = ui.allocate_exact_size(vec2(40.0, 24.0), Sense::click());
+    let (rect, mut response) = ui.allocate_exact_size(vec2(36.0, 24.0), Sense::click());
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
     }
     let t = ui.ctx().animate_bool_with_time(response.id, *on, HOVER);
-    let track = Rect::from_center_size(rect.center(), vec2(34.0, 14.0));
-    let off = Color32::from_rgb(90, 90, 90);
-    ui.painter().rect_filled(track, 7, off.lerp_to_gamma(faded(PRIMARY, 0.5), t));
-    let x = egui::lerp(track.left() + 7.0..=track.right() - 7.0, t);
-    ui.painter().circle_filled(
-        pos2(x, rect.center().y),
-        10.0,
-        Color32::from_rgb(224, 224, 224).lerp_to_gamma(PRIMARY, t),
-    );
+    let track = Rect::from_center_size(rect.center(), vec2(36.0, 18.0));
+    ui.painter().rect_filled(track, 0, EMPTY.lerp_to_gamma(TEXT, t));
+    let x = egui::lerp(track.left() + 9.0..=track.right() - 9.0, t);
+    let knob = Rect::from_center_size(pos2(x, rect.center().y), vec2(12.0, 12.0));
+    ui.painter().rect_filled(knob, 0, SECONDARY.lerp_to_gamma(BACKGROUND, t));
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     response
+}
+
+/// The letter of a client on its colour.
+pub fn client_block(painter: &Painter, rect: Rect, ruleset: Ruleset, size: f32) {
+    let (letter, ink, size) = match ruleset {
+        Ruleset::Lazer => ("L", ACCENT_INK, size),
+        Ruleset::Stable => ("S", Color32::from_rgb(4, 28, 48), size * 0.88),
+    };
+    painter.rect_filled(rect, 0, client_colour(ruleset));
+    // Centred by its shape, because fonts leave room below for letters that go under the line.
+    let text = painter.layout_no_wrap(letter.into(), brand(ruleset, size), ink);
+    let place = rect.center() - text.mesh_bounds.center().to_vec2();
+    painter.galley(place, text, ink);
 }
 
 /// Shortens a line of text so that it fits a width.
@@ -214,10 +232,10 @@ pub fn elided(painter: &Painter, text: &str, font: FontId, colour: Color32, widt
 }
 
 /// Pink for osu!lazer and blue for osu!stable.
-pub fn client_colour(ruleset: rewind_core::sim::Ruleset) -> Color32 {
+pub fn client_colour(ruleset: Ruleset) -> Color32 {
     match ruleset {
-        rewind_core::sim::Ruleset::Lazer => Color32::from_rgb(255, 102, 171),
-        rewind_core::sim::Ruleset::Stable => Color32::from_rgb(63, 169, 245),
+        Ruleset::Lazer => Color32::from_rgb(255, 102, 171),
+        Ruleset::Stable => Color32::from_rgb(63, 169, 245),
     }
 }
 
@@ -241,5 +259,5 @@ pub fn mod_text(painter: &Painter, mods: &rewind_core::mods::Mods, left: f32, y:
         return left;
     }
     let text = mods.0.iter().fold("+".to_owned(), |text, m| text + &m.acronym);
-    painter.text(pos2(left, y), Align2::LEFT_CENTER, text, medium(size), mods_colour(mods)).right()
+    painter.text(pos2(left, y), Align2::LEFT_CENTER, text, bold(size), mods_colour(mods)).right()
 }

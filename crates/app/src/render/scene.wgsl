@@ -2,7 +2,7 @@
 
 struct Globals {
     size: vec2f,
-    corner: f32,
+    unused: f32,
     to_linear: f32,
     dim: f32,
     blur: f32,
@@ -28,7 +28,6 @@ fn corner_of(index: u32) -> vec2f {
 
 const DISC = 0;
 const RING = 1;
-const GLOW = 2;
 const CAPSULE = 3;
 const CROSS = 4;
 const ARROW = 5;
@@ -94,9 +93,7 @@ fn shape_fragment(in: ShapeOut) -> @location(0) vec4f {
     let glyph = textureSample(image, image_sampler, uv).r;
     switch i32(in.style.x) {
         case DISC: {
-            let d = length(p);
-            color = mix(in.color, in.color2, pow(clamp(d / a.x, 0.0, 1.0), max(a.y, 0.01)));
-            coverage = cover(d - a.x);
+            coverage = cover(length(p) - a.x);
         }
         case RING: {
             let d = length(p);
@@ -105,11 +102,6 @@ fn shape_fragment(in: ShapeOut) -> @location(0) vec4f {
                 let turn = fract(atan2(p.x, -p.y) / 6.2831853 - a.z + 1.0);
                 coverage *= select(0.0, 1.0, turn <= a.w);
             }
-        }
-        case GLOW: {
-            let d = length(p) / a.x;
-            let falloff = clamp(1.0 - d, 0.0, 1.0);
-            coverage = pow(falloff, a.y);
         }
         case CAPSULE: {
             let along = clamp((p.x + a.x) / max(2.0 * a.x, 1e-3), 0.0, 1.0);
@@ -206,19 +198,13 @@ fn body_vertex(@builtin(vertex_index) index: u32, body: Body) -> BodyOut {
 fn body_fragment(in: BodyOut) -> @location(0) vec4f {
     let radius = in.radius_alpha.x;
     let distance = textureLoad(distances, vec2i(in.position.xy), 0).r;
-    let d = distance / radius;
-    let border = 0.115;
+    let border = 0.082;
 
     let inside = cover(distance - radius);
     let in_border = inside * cover((1.0 - border) * radius - distance);
-    let depth = clamp(d / (1.0 - border), 0.0, 1.0);
-    // Darker towards the edge, so that the track looks sunken.
-    let track = mix(in.color * 0.34 + 0.05, in.color * 0.10 + 0.02, smoothstep(0.0, 1.0, depth));
-    let rim = mix(vec3f(1.0), in.color, 0.22);
-    let color = mix(track, rim, in_border);
-    let alpha = inside * mix(0.82, 1.0, in_border);
-    let shadow = (1.0 - inside) * 0.40 * pow(clamp(1.0 - (d - 1.0) / 0.2, 0.0, 1.0), 2.0);
-    return vec4f(color * alpha, alpha + shadow) * in.radius_alpha.y;
+    // The same dark tone as the inside of the notes.
+    let color = mix(in.color * 0.2, vec3f(1.0), in_border);
+    return vec4f(color * inside, inside) * 0.8 * in.radius_alpha.y;
 }
 
 // ---- Background and final copy ----
@@ -243,19 +229,16 @@ fn background_fragment(in: ScreenOut) -> @location(0) vec4f {
     let sharp = textureSample(image, image_sampler, uv).rgb;
     let soft = textureSample(blurred, image_sampler, uv).rgb;
     let picture = mix(sharp, soft, globals.blur);
-    let vignette = 1.0 - 0.35 * smoothstep(0.35, 0.95, length(in.uv - 0.5) * 1.3);
-    let base = vec3f(0.027, 0.027, 0.035);
-    return vec4f(mix(base, picture, (1.0 - globals.dim) * vignette), 1.0);
+    // Slightly faded colours leave more room for those of the notes.
+    let faded = mix(vec3f(dot(picture, vec3f(0.2126, 0.7152, 0.0722))), picture, 0.85);
+    return vec4f(faded * (1.0 - globals.dim), 1.0);
 }
 
 @fragment
 fn copy_fragment(in: ScreenOut) -> @location(0) vec4f {
-    let p = abs((in.uv - 0.5) * globals.size) - globals.size * 0.5 + globals.corner;
-    let d = length(max(p, vec2f(0.0))) + min(max(p.x, p.y), 0.0) - globals.corner;
     var color = textureSampleLevel(image, image_sampler, in.uv, 0.0).rgb;
     if globals.to_linear > 0.5 {
         color = select(pow((color + 0.055) / 1.055, vec3f(2.4)), color / 12.92, color <= vec3f(0.04045));
     }
-    let alpha = cover(d);
-    return vec4f(color * alpha, alpha);
+    return vec4f(color, 1.0);
 }

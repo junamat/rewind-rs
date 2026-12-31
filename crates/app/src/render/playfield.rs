@@ -3,19 +3,19 @@
 use super::digits;
 use super::shapes::{Rgba, Scene, Shape, WHITE, alpha, blend, rgb};
 use crate::session::Session;
+use rewind_core::analysis::{Cause, Detail, Miss};
 use rewind_core::math::{PLAYFIELD_HEIGHT, PLAYFIELD_WIDTH, Vec2, vec2};
 use rewind_core::playable::{CheckpointKind, HitObject, Slider};
 use rewind_core::replay::{Buttons, Frame};
-use rewind_core::sim::{FOLLOW_SCALE, Outcome, PressTarget};
+use rewind_core::sim::{FOLLOW_SCALE, Outcome, Side};
 
 pub const LEFT: [u8; 3] = [255, 165, 0];
-pub const RIGHT: [u8; 3] = [0, 230, 80];
-const BOTH: [u8; 3] = [60, 189, 193];
-const NO_KEY: [u8; 3] = [150, 165, 172];
-pub const MISS: [u8; 3] = [255, 64, 72];
-pub const GREAT: [u8; 3] = [50, 188, 231];
-pub const OK: [u8; 3] = [87, 227, 19];
-pub const MEH: [u8; 3] = [218, 174, 70];
+pub const RIGHT: [u8; 3] = [63, 220, 107];
+const NO_KEY: [u8; 3] = [174, 182, 200];
+pub const MISS: [u8; 3] = [255, 64, 88];
+pub const GREAT: [u8; 3] = [102, 204, 255];
+pub const OK: [u8; 3] = [155, 214, 60];
+pub const MEH: [u8; 3] = [255, 204, 34];
 
 /// Real milliseconds that circles take to disappear after being hit or missed.
 const HIT_FADE: f64 = 180.0;
@@ -23,7 +23,7 @@ const MISS_FADE: f64 = 120.0;
 const SLIDER_FADE: f64 = 220.0;
 const JUDGEMENT_FADE: f64 = 600.0;
 /// Frames of cursor movement shown behind it.
-const TRAIL: usize = 25;
+const TRAIL: usize = 16;
 
 pub fn outcome_colour(outcome: Outcome) -> [u8; 3] {
     match outcome {
@@ -34,10 +34,9 @@ pub fn outcome_colour(outcome: Outcome) -> [u8; 3] {
     }
 }
 
-pub fn key_colour(buttons: Buttons) -> [u8; 3] {
+fn trail_colour(buttons: Buttons) -> [u8; 3] {
     match (buttons.left(), buttons.right()) {
-        (true, true) => BOTH,
-        (true, false) => LEFT,
+        (true, _) => LEFT,
         (false, true) => RIGHT,
         (false, false) => NO_KEY,
     }
@@ -72,12 +71,17 @@ pub struct Options {
 }
 
 pub fn draw(scene: &mut Scene, session: &Session, view: View, time: f64, options: &Options) {
-    let painter =
-        Painter { session, view, time, rate: session.rules.rate, options, radius: session.map.radius * view.scale };
+    let painter = Painter {
+        session,
+        view,
+        time,
+        rate: session.rules.rate,
+        options,
+        radius: session.map.radius * view.scale,
+        miss: session.miss_at(time),
+    };
     if options.show_border {
-        let size = vec2(PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT) * view.scale;
-        let half = [size.x * 0.5, size.y * 0.5];
-        scene.add(Shape::frame(view.origin + size * 0.5, half, 6.0, 1.5, alpha(WHITE, 0.16)));
+        painter.corners(scene);
     }
     let around = session.around(time, 1500.0 * painter.rate);
     // Later objects go underneath.
@@ -90,8 +94,9 @@ pub fn draw(scene: &mut Scene, session: &Session, view: View, time: f64, options
     for i in around {
         painter.judgement(scene, i);
     }
+    // Over everything else, because notes that were just hit often cover it.
+    painter.missed_note(scene);
     painter.cursor(scene);
-    painter.miss(scene);
 }
 
 struct Painter<'a> {
@@ -102,6 +107,7 @@ struct Painter<'a> {
     options: &'a Options,
     /// Circle radius in pixels.
     radius: f32,
+    miss: Option<&'a Miss>,
 }
 
 fn progress(time: f64, from: f64, duration: f64) -> f32 {
@@ -113,6 +119,41 @@ fn ease_out(t: f32) -> f32 {
 }
 
 impl Painter<'_> {
+    /// A length of the design, where the playfield is drawn at one and a half times its size.
+    fn unit(&self, length: f32) -> f32 {
+        length * (self.view.scale / 1.5).clamp(0.6, 3.0)
+    }
+
+    fn corners(&self, scene: &mut Scene) {
+        let size = vec2(PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT);
+        let (arm, width) = (self.unit(18.0), self.unit(2.0));
+        let colour = alpha(WHITE, 0.4);
+        for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            let corner = self.view.at(vec2(size.x * x, size.y * y));
+            let towards = vec2(1.0 - 2.0 * x, 1.0 - 2.0 * y);
+            // Two boxes that touch without covering each other, because they are translucent.
+            let flat = corner + vec2(towards.x * arm, towards.y * width) * 0.5;
+            scene.add(Shape::bar(flat, [arm * 0.5, width * 0.5], colour));
+            let upright = corner + vec2(towards.x * width, towards.y * (arm + width)) * 0.5;
+            scene.add(Shape::bar(upright, [width * 0.5, (arm - width) * 0.5], colour));
+        }
+    }
+
+    /// The note of the miss on screen is drawn in red instead of its own colour.
+    fn missed_note(&self, scene: &mut Scene) {
+        let Some(miss) = self.miss else { return };
+        let object = &self.session.map.objects[miss.object];
+        let shown = self.session.miss_opacity(miss, self.time);
+        // The time to hit it has passed.
+        let opacity = if miss.cause == Cause::LateTap { 0.55 * shown } else { shown };
+        let center = self.view.at(object.pos);
+        let colour = rgb(MISS);
+        scene.add(Shape::disc(center, self.radius, alpha(colour, 0.16 * opacity)));
+        let width = self.unit(3.0);
+        scene.add(Shape::ring(center, self.radius - width * 0.5, width, alpha(colour, opacity)));
+        self.number(scene, center, object.combo_number, 0.5 * opacity);
+    }
+
     fn object(&self, scene: &mut Scene, i: usize) {
         let object = &self.session.map.objects[i];
         if object.is_spinner() {
@@ -144,6 +185,9 @@ impl Painter<'_> {
     }
 
     fn circle(&self, scene: &mut Scene, i: usize, object: &HitObject) {
+        if self.miss.is_some_and(|m| m.object == i) {
+            return;
+        }
         let map = &self.session.map;
         let hidden = self.hidden_fade(object, object.time - map.preempt * 0.3);
         let (mut opacity, mut scale, mut flash) = (self.appearance(object) * hidden, 1.0, 0.0);
@@ -171,21 +215,18 @@ impl Painter<'_> {
     }
 
     fn circle_piece(&self, scene: &mut Scene, center: Vec2, radius: f32, colour: [f32; 3], opacity: f32, flash: f32) {
-        scene.add(Shape::glow(center, radius * 1.45, 1.6, alpha(colour, 0.32 * opacity)));
+        let dark = alpha(blend(colour, [0.0; 3], 0.8), opacity);
         scene.add(Shape::disc(center, radius, alpha(WHITE, opacity)));
-        let ring = blend(colour, WHITE, 0.08);
-        let deep = blend(colour, [0.0; 3], 0.45);
-        scene.add(Shape::gradient(center, radius * 0.89, alpha(deep, opacity), alpha(ring, opacity), 2.2));
-        let core = blend(colour, [0.0; 3], 0.80);
-        let core_edge = blend(colour, [0.0; 3], 0.62);
-        scene.add(Shape::gradient(center, radius * 0.70, alpha(core, opacity), alpha(core_edge, opacity), 1.6));
+        scene.add(Shape::disc(center, radius * 0.927, dark));
+        scene.add(Shape::disc(center, radius * 0.854, alpha(colour, opacity)));
+        scene.add(Shape::disc(center, radius * 0.634, dark));
         if flash > 0.0 {
-            scene.add(Shape::disc(center, radius, alpha(blend(colour, WHITE, 0.6), flash * opacity * 0.7)).additive());
+            scene.add(Shape::disc(center, radius, alpha(blend(colour, WHITE, 0.6), flash * opacity * 0.5)).additive());
         }
     }
 
     fn number(&self, scene: &mut Scene, center: Vec2, number: usize, opacity: f32) {
-        let height = self.radius * if number < 100 { 0.52 } else { 0.40 };
+        let height = self.radius * if number < 100 { 0.50 } else { 0.38 };
         let digits: Vec<usize> = number.to_string().bytes().map(|b| (b - b'0') as usize).collect();
         // Cells are wider than the digits in them.
         let advance = height * 2.0 * digits::ASPECT * 0.74;
@@ -206,8 +247,8 @@ impl Painter<'_> {
         let left = progress(object.time - self.time, 0.0, map.preempt);
         let opacity = progress(self.time, object.time - map.preempt, (map.fade_in * 2.0).min(map.preempt)) * 0.9;
         let radius = self.radius * (1.0 + 3.0 * left);
-        let width = (self.radius * 0.085).max(1.5);
-        let colour = blend(self.colour(i), WHITE, 0.12);
+        let width = (self.radius * 0.073).max(1.5);
+        let colour = self.colour(i);
         scene.add(Shape::ring(self.view.at(object.pos), radius, width, alpha(colour, opacity)));
     }
 
@@ -300,10 +341,8 @@ impl Painter<'_> {
             scene.add(Shape::disc(center, radius, alpha(lost, 0.10 * shown)));
             scene.add(Shape::ring(center, radius, (self.radius * 0.07).max(1.5), alpha(lost, 0.75 * shown)));
         }
-        scene.add(Shape::glow(center, self.radius * 1.5, 1.8, alpha(colour, 0.5)));
-        scene.add(Shape::disc(center, self.radius * 0.84, alpha(WHITE, 0.95)));
-        let inner = alpha(blend(colour, WHITE, 0.25), 1.0);
-        scene.add(Shape::gradient(center, self.radius * 0.72, inner, alpha(colour, 1.0), 1.5));
+        scene.add(Shape::disc(center, self.radius * 0.84, alpha(WHITE, 1.0)));
+        scene.add(Shape::disc(center, self.radius * 0.74, alpha(colour, 1.0)));
     }
 
     fn spinner(&self, scene: &mut Scene, object: &HitObject) {
@@ -337,71 +376,77 @@ impl Painter<'_> {
             let position = self.view.at(object.end_pos());
             let colour = rgb(outcome_colour(outcome));
             let radius = self.radius * (0.30 + 0.25 * ease_out(t));
-            scene.add(Shape::glow(position, radius * 3.0, 2.0, alpha(colour, 0.35 * (1.0 - t))));
             scene.add(Shape::ring(position, radius, self.radius * 0.09, alpha(colour, 1.0 - t)));
         }
-    }
-
-    /// Shows a miss as the cursor's distance to the note it was meant for.
-    fn miss(&self, scene: &mut Scene) {
-        let Some(miss) = self.session.miss_at(self.time) else { return };
-        let since = self.time - self.session.moment(miss);
-        let t = progress(since, 450.0 * self.rate, 250.0 * self.rate);
-        let shown = 1.0 - t;
-        let colour = rgb(MISS);
-        let note = self.view.at(self.session.map.objects[miss.object].pos);
-        let cursor = self.view.at(miss.cursor);
-        scene.add(Shape::glow(note, self.radius * 1.7, 1.5, alpha(colour, 0.30 * shown)));
-        scene.add(Shape::ring(note, self.radius, 2.0, alpha(colour, 0.85 * shown)));
-        if note.distance(cursor) > self.radius
-            && let Some(direction) = (cursor - note).direction()
-        {
-            let edge = note + direction * self.radius;
-            scene.add(Shape::line(edge, cursor, 2.0, alpha(colour, 0.35 * shown), alpha(colour, 0.9 * shown)));
-        }
-        let arm = (self.radius * 0.28).max(7.0);
-        scene.add(Shape::cross(cursor, arm, arm * 0.75, [0.0, 0.0, 0.0, 0.55 * shown]));
-        scene.add(Shape::cross(cursor, arm, arm * 0.42, alpha(colour, shown)));
     }
 
     fn cursor(&self, scene: &mut Scene) {
         let replay = &self.session.replay;
         let (Some(last), Some(now)) = (replay.frame_at(self.time), replay.cursor_at(self.time)) else { return };
         let frames = &replay.frames[last.saturating_sub(TRAIL)..=last];
-        let unit = (self.view.scale * 1.15).clamp(0.7, 3.0);
-        let fade = |n: usize| ((n + 1) as f32 / frames.len() as f32).powf(1.4);
-        let colour = |frame: &Frame, a: f32| -> Rgba { alpha(rgb(key_colour(frame.buttons)), a) };
-
-        let current = Frame { time: self.time, pos: now, buttons: frames[frames.len() - 1].buttons };
+        // Only the oldest part fades, so that the way to a note can be followed.
+        let fade = |n: usize| ((n + 1) as f32 / (frames.len() as f32 * 0.5)).min(1.0);
+        let colour = |frame: &Frame, a: f32| -> Rgba { alpha(rgb(trail_colour(frame.buttons)), a) };
+        let buttons = frames[frames.len() - 1].buttons;
+        let current = Frame { time: self.time, pos: now, buttons };
         let ends = frames[1..].iter().chain(std::iter::once(&current));
         for (n, (a, b)) in frames.iter().zip(ends).enumerate() {
             let (from, to) = (self.view.at(a.pos), self.view.at(b.pos));
-            let t = fade(n);
-            scene.add(Shape::line(from, to, 2.2 * unit, colour(a, t * 0.7), colour(a, t * 0.8)));
+            let t = fade(n) * 0.9;
+            scene.add(Shape::line(from, to, self.unit(2.5), colour(a, t), colour(a, t)));
         }
         for (n, frame) in frames.iter().enumerate() {
-            let position = self.view.at(frame.pos);
-            scene.add(Shape::disc(position, 2.4 * unit, colour(frame, fade(n))));
-        }
-
-        let from = frames[0].time;
-        let presses = &self.session.sim.presses;
-        let first = presses.partition_point(|p| p.time < from);
-        for press in presses[first..].iter().take_while(|p| p.time <= self.time) {
-            let age = progress(self.time, press.time, (self.time - from).max(1.0));
-            let position = self.view.at(press.pos);
-            let side = if press.side == rewind_core::sim::Side::Left { LEFT } else { RIGHT };
-            let shown = 1.0 - age * 0.8;
-            scene.add(Shape::ring(position, 7.0 * unit, 2.0 * unit, alpha(rgb(side), shown)));
-            if press.target == PressTarget::Nothing {
-                scene.add(Shape::disc(position, 3.0 * unit, alpha(rgb(MISS), shown * 0.8)));
-            }
+            scene.add(Shape::disc(self.view.at(frame.pos), self.unit(3.5), colour(frame, fade(n))));
         }
 
         let position = self.view.at(now);
-        let held = rgb(key_colour(current.buttons));
-        scene.add(Shape::glow(position, 26.0 * unit, 2.2, alpha(held, 0.75)));
-        scene.add(Shape::disc(position, 7.5 * unit, alpha(held, 1.0)));
-        scene.add(Shape::disc(position, 5.2 * unit, alpha(WHITE, 1.0)));
+        let (radius, width) = (self.unit(17.0), self.unit(3.0));
+        let held = match (buttons.left(), buttons.right()) {
+            (true, true) => {
+                // One ring for each key, with the last one that was pressed inside.
+                let pressed = |side| {
+                    let presses = &self.session.sim.presses;
+                    let end = presses.partition_point(|p| p.time <= self.time);
+                    presses[..end].iter().rposition(|p| p.side == side)
+                };
+                let (inner, outer) =
+                    if pressed(Side::Left) > pressed(Side::Right) { (LEFT, RIGHT) } else { (RIGHT, LEFT) };
+                scene.add(Shape::ring(position, radius * 1.57, width, alpha(rgb(outer), 1.0)));
+                inner
+            }
+            _ => trail_colour(buttons),
+        };
+        let miss = self.miss.map(|m| (m, self.session.miss_opacity(m, self.time)));
+        if let Some((Miss { detail: Detail::Held(press), .. }, shown)) = miss {
+            let stuck = if self.session.sim.presses[*press].side == Side::Left { LEFT } else { RIGHT };
+            scene.add(Shape::disc(position, radius, alpha(rgb(stuck), 0.45 * shown)));
+        }
+        scene.add(Shape::ring(position, radius, width, alpha(rgb(held), 1.0)));
+        if let Some((miss, shown)) = miss.filter(|(m, _)| m.cause.is_aim()) {
+            if let (Cause::LateAim, Detail::Time(after)) = (miss.cause, miss.detail) {
+                self.way_to_the_note(scene, miss, after * self.rate, shown);
+            }
+            let cursor = self.view.at(miss.cursor);
+            scene.add(Shape::cross(cursor, self.unit(12.0), self.unit(5.0), alpha(rgb(MISS), shown)));
+        }
+    }
+
+    /// Dots along the rest of the movement, for a cursor that arrived after the tap.
+    fn way_to_the_note(&self, scene: &mut Scene, miss: &Miss, after: f64, shown: f32) {
+        let from = self.session.moment(miss);
+        let position = |t: f64| self.session.replay.cursor_at(t).map(|p| self.view.at(p));
+        let Some(mut last) = position(from) else { return };
+        let gap = self.unit(8.0);
+        // A little further than the edge, so that it is clear that it goes in.
+        let until = from + after + 12.0 * self.rate;
+        let mut time = from;
+        while time < until {
+            time += 0.25;
+            let Some(next) = position(time) else { return };
+            if next.distance(last) >= gap {
+                scene.add(Shape::disc(next, self.unit(1.5), alpha(rgb(NO_KEY), shown)));
+                last = next;
+            }
+        }
     }
 }

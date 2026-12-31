@@ -21,7 +21,7 @@ pub struct Settings {
     /// Milliseconds that the song is delayed.
     pub audio_offset: i32,
     pub background_dim: f32,
-    pub background_blur: f32,
+    pub blur: f32,
     pub show_border: bool,
     pub show_panels: bool,
     /// Open replays as soon as they are exported from osu!.
@@ -47,14 +47,14 @@ impl Default for Settings {
             muted: false,
             audio_offset: 0,
             background_dim: 0.8,
-            background_blur: 0.6,
+            blur: 1.0,
             show_border: true,
             show_panels: true,
             open_exports: true,
             after_failing: Reaction::Show,
             after_finishing: Reaction::Load,
             stay_in_tray: true,
-            shown_events: [true, true, true, false],
+            shown_events: [true; 4],
             folders: Vec::new(),
             ignored_folders: Vec::new(),
         }

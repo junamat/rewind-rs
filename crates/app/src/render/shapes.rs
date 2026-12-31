@@ -56,13 +56,7 @@ impl Shape {
     }
 
     pub fn disc(center: Vec2, radius: f32, color: Rgba) -> Shape {
-        Shape::round(0.0, center, radius, color, [radius, 1.0, 0.0, 0.0])
-    }
-
-    /// A disc that goes from `inner` to `outer`; `power` pushes the change towards the edge.
-    pub fn gradient(center: Vec2, radius: f32, inner: Rgba, outer: Rgba, power: f32) -> Shape {
-        let shape = Shape::round(0.0, center, radius, inner, [radius, power, 0.0, 0.0]);
-        Shape { color2: outer, ..shape }
+        Shape::round(0.0, center, radius, color, [radius, 0.0, 0.0, 0.0])
     }
 
     pub fn ring(center: Vec2, radius: f32, thickness: f32, color: Rgba) -> Shape {
@@ -72,11 +66,6 @@ impl Shape {
     /// Part of a ring, clockwise from the top. `sweep` is a fraction of a turn.
     pub fn arc(center: Vec2, radius: f32, thickness: f32, sweep: f32, color: Rgba) -> Shape {
         Shape::round(1.0, center, radius + thickness, color, [radius, thickness, 0.0, sweep.max(1e-4)])
-    }
-
-    pub fn glow(center: Vec2, radius: f32, power: f32, color: Rgba) -> Shape {
-        let shape = Shape::round(2.0, center, radius, color, [radius, power, 0.0, 0.0]);
-        Shape { style: [2.0, 1.0], ..shape }
     }
 
     pub fn line(from: Vec2, to: Vec2, width: f32, start: Rgba, end: Rgba) -> Shape {
@@ -101,9 +90,8 @@ impl Shape {
         Shape::new(6.0, center, half, color, uv)
     }
 
-    pub fn frame(center: Vec2, half: [f32; 2], radius: f32, thickness: f32, color: Rgba) -> Shape {
-        let reach = [half[0] + thickness + 1.0, half[1] + thickness + 1.0];
-        Shape::new(7.0, center, reach, color, [half[0], half[1], radius, thickness])
+    pub fn bar(center: Vec2, half: [f32; 2], color: Rgba) -> Shape {
+        Shape::new(7.0, center, [half[0] + 1.0, half[1] + 1.0], color, [half[0], half[1], 0.0, 0.0])
     }
 
     pub fn additive(mut self) -> Shape {
@@ -156,7 +144,6 @@ pub struct Picture {
 #[derive(Default)]
 pub struct Scene {
     pub size: [u32; 2],
-    pub corner: f32,
     pub dim: f32,
     pub blur: f32,
     pub picture: Option<Arc<Picture>>,
@@ -165,9 +152,6 @@ pub struct Scene {
     pub segments: Vec<Segment>,
     pub bodies: Vec<Body>,
 }
-
-/// Soft shadow around slider bodies, relative to their radius.
-const SHADOW: f32 = 1.2;
 
 impl Scene {
     pub fn add(&mut self, shape: Shape) {
@@ -184,7 +168,7 @@ impl Scene {
         if alpha <= 0.0 {
             return;
         }
-        let reach = radius * SHADOW + 1.0;
+        let reach = radius + 1.0;
         let start = self.segments.len() as u32;
         let (mut low, mut high) = (first, first);
         let mut previous = first;

@@ -62,7 +62,8 @@ pub fn local(date: i64) -> Option<DateTime<Local>> {
     DateTime::from_timestamp(date, 0).map(|d| d.with_timezone(&Local))
 }
 
-/// Groups the plays that pass the filter by beatmap. Both the groups and the plays inside of them
+/// Groups the plays that pass the filter. By date, only the plays of a beatmap that were made in a
+/// row go together. In any other order, all the plays of a beatmap do: both the groups and the plays inside of them
 /// are sorted, so the first play of each group is the one that decides its place.
 pub fn arrange(scores: &[Score], filter: &Filter, column: Column, descending: bool) -> Vec<Vec<usize>> {
     let words: Vec<String> = filter.search.to_lowercase().split_whitespace().map(str::to_owned).collect();
@@ -75,6 +76,15 @@ pub fn arrange(scores: &[Score], filter: &Filter, column: Column, descending: bo
         // Among equals, the most recent goes first in both directions.
         if descending { order.reverse() } else { order }.then(b.date.cmp(&a.date))
     });
+
+    if column == Column::Date {
+        let day = |i: usize| local(scores[i].date).map(|d| d.date_naive());
+        let is_retry = |a: &usize, b: &usize| {
+            let (a_score, b_score) = (&scores[*a], &scores[*b]);
+            a_score.beatmap_md5 == b_score.beatmap_md5 && a_score.client == b_score.client && day(*a) == day(*b)
+        };
+        return shown.chunk_by(is_retry).map(<[usize]>::to_vec).collect();
+    }
 
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut position: HashMap<&str, usize> = HashMap::new();
@@ -153,21 +163,36 @@ mod tests {
     #[test]
     fn plays_of_a_map_go_together() {
         let all = Filter::default();
-        assert_eq!(arrange(&plays(), &all, Column::Date, true), [vec![0, 2], vec![1], vec![3]]);
+        assert_eq!(arrange(&plays(), &all, Column::Accuracy, false), [vec![3], vec![0, 2], vec![1]]);
         assert_eq!(arrange(&plays(), &all, Column::Accuracy, true), [vec![1], vec![2, 0], vec![3]]);
         assert_eq!(arrange(&plays(), &all, Column::Misses, false), [vec![1], vec![2, 0], vec![3]]);
+    }
+
+    #[test]
+    fn by_date_only_retries_go_together() {
+        let all = Filter::default();
+        let mut plays = plays();
+        assert_eq!(arrange(&plays, &all, Column::Date, true), [[0], [1], [2], [3]]);
+        plays.swap(1, 2);
+        (plays[1].date, plays[2].date) = (45, 40);
+        assert_eq!(arrange(&plays, &all, Column::Date, true), [vec![0, 1], vec![2], vec![3]]);
+        plays[1].client = ClientKind::Stable;
+        assert_eq!(arrange(&plays, &all, Column::Date, true), [[0], [1], [2], [3]]);
+        plays[1].client = ClientKind::Lazer;
+        plays[0].date += 3 * 24 * 60 * 60;
+        assert_eq!(arrange(&plays, &all, Column::Date, true), [[0], [1], [2], [3]]);
     }
 
     #[test]
     fn filters_combine() {
         let find = |search: &str, with_misses| {
             let filter = Filter { search: search.into(), with_misses, ..Default::default() };
-            arrange(&plays(), &filter, Column::Date, true)
+            arrange(&plays(), &filter, Column::Misses, true)
         };
         assert_eq!(find("+hddt", false), [[0]]);
         assert_eq!(find("+hd", false), [[0, 2]]);
         assert_eq!(find("HD song", false), [[0, 2]]);
-        assert_eq!(find("insane", true), [vec![0, 2], vec![3]]);
+        assert_eq!(find("insane", true), [vec![3], vec![0, 2]]);
         assert_eq!(find("song b", true), [[0; 0]; 0]);
         let other = Filter { source: Some("stable".into()), ..Default::default() };
         assert!(arrange(&plays(), &other, Column::Date, true).is_empty());

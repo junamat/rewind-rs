@@ -22,7 +22,7 @@ pub fn uv(digit: usize) -> [f32; 4] {
 pub fn atlas() -> Atlas {
     let size = [CELL[0] * 10, CELL[1]];
     let mut pixels = vec![0u8; (size[0] * size[1]) as usize];
-    let font = FontRef::try_from_slice(damascene_fonts_roboto::ROBOTO_MEDIUM).expect("the font is built in");
+    let font = FontRef::try_from_slice(damascene_fonts_roboto::ROBOTO_BOLD).expect("the font is built in");
     let scaled = font.as_scaled(PxScale::from(HEIGHT));
     let baseline = (CELL[1] as f32 + scaled.scale().y * 0.60) * 0.5;
     for digit in 0..10u32 {

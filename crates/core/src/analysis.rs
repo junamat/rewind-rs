@@ -72,22 +72,6 @@ impl Cause {
         }
     }
 
-    pub fn explanation(self) -> &'static str {
-        match self {
-            Cause::Overaim => "The cursor went past the note",
-            Cause::Underaim => "The cursor stopped short of the note",
-            Cause::Sideways => "The cursor was off to one side",
-            Cause::EarlyAim => "The cursor left before the tap",
-            Cause::LateAim => "The cursor arrived after the tap",
-            Cause::NoTap => "On the note, but no key was pressed",
-            Cause::EarlyTap => "Tapped too early to score",
-            Cause::LateTap => "Tapped after the hit window",
-            Cause::NoteLock => "An earlier note was still blocking it",
-            Cause::ExtraTap => "Second tap for the previous note",
-            Cause::StuckKey => "A key was still held from before",
-        }
-    }
-
     pub fn is_aim(self) -> bool {
         matches!(self, Cause::Overaim | Cause::Underaim | Cause::Sideways | Cause::EarlyAim | Cause::LateAim)
     }

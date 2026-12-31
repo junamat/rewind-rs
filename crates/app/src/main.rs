@@ -63,7 +63,7 @@ fn main() -> eframe::Result {
             .with_title("rewind")
             .with_app_id(app::APP_ID)
             .with_icon(egui::IconData { rgba: tray::picture(128), width: 128, height: 128 })
-            .with_inner_size([1440.0, 860.0])
+            .with_inner_size([1600.0, 900.0])
             .with_min_inner_size([760.0, 480.0]),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()

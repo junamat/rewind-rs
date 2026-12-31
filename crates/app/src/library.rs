@@ -162,13 +162,49 @@ pub fn load(path: PathBuf, clients: Clients, ctx: egui::Context) -> Receiver<Loa
     receiver
 }
 
+/// What the home screen tells about a play before opening it.
+pub enum Preview {
+    Session(Box<Session>),
+    Picture(egui::ColorImage),
+    Failed(String),
+}
+
+pub fn preview(path: PathBuf, clients: Clients, ctx: egui::Context) -> Receiver<Preview> {
+    const SIZE: [u32; 2] = [880, 496];
+    let (sender, receiver) = channel();
+    std::thread::spawn(move || {
+        let session = match Session::load(&path, &clients) {
+            Ok(session) => session,
+            Err(e) => {
+                let _ = sender.send(Preview::Failed(e));
+                ctx.request_repaint();
+                return;
+            }
+        };
+        let background = session.background.clone();
+        let _ = sender.send(Preview::Session(Box::new(session)));
+        ctx.request_repaint();
+        if let Some(image) = background.and_then(|p| open_image(&p)) {
+            let _ = sender.send(Preview::Picture(filling(image, SIZE)));
+            ctx.request_repaint();
+        }
+    });
+    receiver
+}
+
+/// The middle of an image, with exactly this size.
+fn filling(image: image::DynamicImage, [width, height]: [u32; 2]) -> egui::ColorImage {
+    let small = image.resize_to_fill(width, height, image::imageops::FilterType::Triangle).to_rgba8();
+    egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], small.as_raw())
+}
+
 fn load_picture(path: &Path) -> Option<Picture> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let image = open_image(path)?;
     // It is always dimmed, so more detail than this would not be noticed.
     let sharp = if image.width() > 1600 { image.thumbnail(1600, 1600) } else { image }.to_rgba8();
-    let small = image::imageops::thumbnail(&sharp, 160, (160 * sharp.height() / sharp.width()).max(1));
-    let blurred = image::imageops::fast_blur(&small, 3.0);
+    let small = image::imageops::thumbnail(&sharp, 480, (480 * sharp.height() / sharp.width()).max(1));
+    let blurred = image::imageops::fast_blur(&small, 2.6);
     Some(Picture { id: NEXT.fetch_add(1, Ordering::Relaxed), sharp, blurred })
 }
 
@@ -202,11 +238,8 @@ impl Thumbnails {
                 while woken.lock().unwrap().recv().is_ok() {
                     // The latest request is the most likely to still be on screen.
                     let Some(path) = requests.lock().unwrap().pop() else { continue };
-                    let image = rewind_library::background_image(&path).and_then(|p| open_image(&p)).map(|i| {
-                        let [w, h] = THUMBNAIL;
-                        let small = i.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgba8();
-                        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], small.as_raw())
-                    });
+                    let image = rewind_library::background_image(&path).and_then(|p| open_image(&p));
+                    let image = image.map(|i| filling(i, THUMBNAIL));
                     if sender.send((path, image)).is_err() {
                         return;
                     }

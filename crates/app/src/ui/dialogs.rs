@@ -2,18 +2,18 @@
 
 use super::theme::*;
 use crate::settings::{Reaction, Settings};
-use egui::{Align, Color32, Layout, Ui};
+use egui::{Align, Layout, Ui};
 use rewind_core::sim::Ruleset;
 use rewind_library::ClientKind;
 use std::collections::HashMap;
 
 fn dialog(ctx: &egui::Context, title: &str, width: f32, contents: impl FnOnce(&mut Ui)) -> bool {
-    let frame = egui::Frame::new().fill(Color32::from_rgb(36, 36, 36)).corner_radius(RADIUS).inner_margin(24);
+    let frame = egui::Frame::new().fill(PANEL).inner_margin(24);
     let modal = egui::Modal::new(egui::Id::unique(title)).frame(frame).show(ctx, |ui| {
         ui.set_width(width);
         let mut close = false;
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(title).font(medium(20.0)));
+            ui.label(egui::RichText::new(title).font(bold(20.0)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 close = close_button(ui, 18.0, "Close").clicked();
             });
@@ -27,7 +27,7 @@ fn dialog(ctx: &egui::Context, title: &str, width: f32, contents: impl FnOnce(&m
 
 fn section(ui: &mut Ui, name: &str) {
     ui.add_space(10.0);
-    ui.label(egui::RichText::new(name).font(medium(12.0)).color(PRIMARY));
+    ui.label(egui::RichText::new(name).font(regular(13.0)).color(SECONDARY));
 }
 
 fn line(ui: &mut Ui, name: &str, control: impl FnOnce(&mut Ui)) {
@@ -52,9 +52,9 @@ fn reaction(ui: &mut Ui, value: &mut Reaction) {
         (Reaction::Load, "load it", "Have it ready without taking the focus"),
         (Reaction::Show, "show it", "Bring the window to the front, at the last miss"),
     ];
-    for (choice, name, tip) in choices {
-        if chip(ui, name, PRIMARY, *value == choice).on_hover_text(tip).clicked() {
-            *value = choice;
+    for (reaction, name, tip) in choices {
+        if choice(ui, name, medium(13.0), *value == reaction).on_hover_text(tip).clicked() {
+            *value = reaction;
         }
     }
 }
@@ -78,22 +78,22 @@ pub fn settings(
     let close = dialog(ctx, "Settings", 520.0, |ui| {
         let room = ui.ctx().content_rect().height() - 150.0;
         egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
-            section(ui, "PLAYFIELD");
+            section(ui, "Playfield");
             line(ui, "Background dim", |ui| percent(ui, &mut settings.background_dim));
-            line(ui, "Background blur", |ui| percent(ui, &mut settings.background_blur));
-            line(ui, "Playfield border", |ui| _ = switch(ui, &mut settings.show_border));
-            line(ui, "Analysis panels", |ui| _ = switch(ui, &mut settings.show_panels));
-            section(ui, "AUDIO");
+            line(ui, "Background blur", |ui| percent(ui, &mut settings.blur));
+            line(ui, "Playfield corners", |ui| _ = switch(ui, &mut settings.show_border));
+            line(ui, "Side panel", |ui| _ = switch(ui, &mut settings.show_panels));
+            section(ui, "Sound");
             line(ui, "Volume", |ui| percent(ui, &mut settings.volume));
             line(ui, "Delay the song", |ui| {
                 ui.add(egui::Slider::new(&mut settings.audio_offset, -150..=150).suffix(" ms"));
             });
-            section(ui, "PLAYS");
+            section(ui, "Plays");
             line(ui, "After saving a failed play", |ui| reaction(ui, &mut settings.after_failing));
             line(ui, "After finishing a map", |ui| reaction(ui, &mut settings.after_finishing));
             line(ui, "Stay in the tray when the window is closed", |ui| _ = switch(ui, &mut settings.stay_in_tray));
             line(ui, "Open replays when they are exported", |ui| _ = switch(ui, &mut settings.open_exports));
-            section(ui, "OSU! FOLDERS");
+            section(ui, "osu! folders");
             choose = folders(ui, settings, problems);
         });
     });
@@ -116,17 +116,17 @@ fn folders(ui: &mut Ui, settings: &mut Settings, problems: &HashMap<usize, Strin
                     choose = Some(Choose::Change(n));
                 }
                 for (kind, ruleset) in [(ClientKind::Stable, Ruleset::Stable), (ClientKind::Lazer, Ruleset::Lazer)] {
-                    let chip = chip(ui, ruleset.name(), client_colour(ruleset), folder.kind == kind);
+                    let button = choice(ui, ruleset.name(), brand(ruleset, 14.0), folder.kind == kind);
                     let tip = format!("It stores its data like osu!{kind}");
-                    if chip.on_hover_text(tip).clicked() {
+                    if button.on_hover_text(tip).clicked() {
                         folder.kind = kind;
                     }
                 }
             });
         });
         let (text, tint) = match problems.get(&n).filter(|_| folder.enabled) {
-            Some(problem) => (problem.clone(), Color32::from_rgb(255, 183, 77)),
-            None => (folder.path.display().to_string(), DISABLED),
+            Some(problem) => (problem.clone(), WARNING),
+            None => (folder.path.display().to_string(), SECONDARY),
         };
         let label = egui::RichText::new(text).font(regular(12.0)).color(tint);
         ui.add(egui::Label::new(label).truncate()).on_hover_text(folder.path.display().to_string());
@@ -135,34 +135,35 @@ fn folders(ui: &mut Ui, settings: &mut Settings, problems: &HashMap<usize, Strin
     if let Some(n) = remove {
         settings.remove_folder(n);
     }
-    if ui.button(format!("{}  Add a folder", icon::PLUS)).clicked() {
+    if ui.button("Add a folder").clicked() {
         choose = Some(Choose::Add);
     }
     choose
 }
 
 pub fn help(ctx: &egui::Context) -> bool {
-    const SHORTCUTS: [(&str, &str); 16] = [
+    const SHORTCUTS: [(&str, &str); 17] = [
         ("Space", "Play or pause"),
-        ("Q  /  E", "Previous or next event on the timeline"),
+        ("Q  /  E", "Previous or next miss"),
         ("A  /  D,  ←  /  →", "One frame back or forward"),
         ("Ctrl + ←  /  →", "1 ms back or forward"),
         ("Shift + ←  /  →", "1 second back or forward"),
         ("W  /  S,  ↑  /  ↓", "Faster or slower"),
         ("Wheel", "Move through the replay"),
-        ("Alt + wheel", "Zoom the key overlay"),
+        ("Alt + wheel", "Zoom the keys"),
         ("F", "Hidden"),
-        ("H", "Analysis panels"),
+        ("H", "Side panel"),
         ("R", "Rules of stable or lazer"),
         ("M", "Mute"),
         ("L", "Recent plays"),
+        ("Esc", "Library, and back"),
         ("Page Up  /  Page Down", "Newer or older play"),
         ("Ctrl + F", "Search in the library"),
         ("Ctrl + O", "Open a replay"),
     ];
     dialog(ctx, "Shortcuts", 430.0, |ui| {
         for (keys, what) in SHORTCUTS {
-            line(ui, what, |ui| _ = ui.label(egui::RichText::new(keys).font(medium(13.0)).color(PRIMARY)));
+            line(ui, what, |ui| _ = ui.label(egui::RichText::new(keys).font(medium(13.0)).color(SECONDARY)));
         }
     })
 }

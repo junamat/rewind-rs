@@ -128,11 +128,6 @@ impl Session {
         session
     }
 
-    /// Whether the rules are those of the client that the replay was made in.
-    pub fn is_original(&self) -> bool {
-        self.ruleset == Ruleset::of(&self.replay)
-    }
-
     pub fn end_time(&self) -> f64 {
         self.map.end_time().max(self.replay.end_time()) + 500.0
     }
@@ -149,6 +144,12 @@ impl Session {
     /// The moment that explains a miss: its tap, or the note itself when there was none.
     pub fn moment(&self, miss: &Miss) -> f64 {
         miss.press.map_or(self.map.objects[miss.object].time, |p| self.sim.presses[p].time)
+    }
+
+    /// How visible the marks of a miss are, which stay for a moment and then fade.
+    pub fn miss_opacity(&self, miss: &Miss, time: f64) -> f32 {
+        let since = (time - self.moment(miss)) / self.rules.rate;
+        1.0 - ((since - 450.0) / 250.0).clamp(0.0, 1.0) as f32
     }
 
     /// The miss to explain at `time`, if one has just happened.

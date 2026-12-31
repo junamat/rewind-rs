@@ -21,9 +21,6 @@ use std::time::{Duration, Instant};
 /// Desktops use it to recognise the window.
 pub const APP_ID: &str = "rewind-rs";
 
-const SIDEBAR: f32 = 80.0;
-const PADDING: f32 = 16.0;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Home,
@@ -378,6 +375,20 @@ impl App {
             self.page = Page::Home;
             self.home.search();
         }
+        // A dialog or a menu that is open takes the key for itself.
+        let is_free = self.dialog.is_none() && !egui::Popup::is_any_open(ctx);
+        if is_free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            self.page = match self.page {
+                Page::Analyzer => {
+                    if let Some(viewer) = &self.viewer {
+                        viewer.clock.pause();
+                    }
+                    Page::Home
+                }
+                Page::Home if self.viewer.is_some() || self.waiting => Page::Analyzer,
+                Page::Home => Page::Home,
+            };
+        }
         if self.page == Page::Analyzer && self.dialog.is_none() {
             for (key, older) in [(Key::PageUp, false), (Key::PageDown, true)] {
                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
@@ -431,58 +442,20 @@ impl App {
         });
     }
 
-    fn sidebar(&mut self, ui: &mut Ui, rect: Rect) {
-        let painter = ui.painter();
-        painter.rect_filled(rect, 0, PAPER);
-        let x = rect.center().x;
-        painter.text(pos2(x, rect.top() + 28.0), Align2::CENTER_CENTER, icon::REWIND, icons(28.0), TEXT);
-        painter.text(pos2(x, rect.top() + 48.0), Align2::CENTER_CENTER, "REWIND", medium(9.0), TEXT);
-        painter.hline(x - 26.0..=x + 26.0, rect.top() + 64.0, egui::Stroke::new(1.0, Color32::from_rgb(64, 64, 64)));
-        let pages = [(Page::Home, icon::HOUSE, "Library"), (Page::Analyzer, icon::MICROSCOPE, "Analyzer")];
-        for (n, (page, glyph, name)) in pages.into_iter().enumerate() {
-            let at = Rect::from_center_size(pos2(x, rect.top() + 94.0 + n as f32 * 50.0), vec2(44.0, 44.0));
-            let enabled = page == Page::Home || self.viewer.is_some() || self.waiting;
-            let sense = if enabled { Sense::click() } else { Sense::hover() };
-            let response = ui.interact(at, ui.scope_id().with(name), sense);
-            let tint = match (self.page == page, enabled) {
-                (true, _) => PRIMARY,
-                (false, true) => TEXT,
-                (false, false) => Color32::from_rgb(80, 80, 80),
-            };
-            paint_icon_button(ui, at, &response, glyph, 24.0, tint);
-            if response.on_hover_text(name).clicked() {
-                self.page = page;
-            }
-        }
-        if self.page == Page::Analyzer {
-            let at = Rect::from_center_size(pos2(x, rect.top() + 194.0), vec2(44.0, 44.0));
-            let response = ui.interact(at, ui.scope_id().with("recent plays"), Sense::click());
-            let tint = if self.show_recent { PRIMARY } else { TEXT };
-            paint_icon_button(ui, at, &response, icon::LIST, 24.0, tint);
-            if response.on_hover_text("Recent plays (L)").clicked() {
-                self.show_recent = !self.show_recent;
-            }
-        }
-        let at = Rect::from_center_size(pos2(x, rect.bottom() - 34.0), vec2(44.0, 44.0));
-        let response = ui.interact(at, ui.scope_id().with("settings"), Sense::click());
-        paint_icon_button(ui, at, &response, icon::GEAR, 24.0, SECONDARY);
-        if response.on_hover_text("Settings").clicked() {
-            self.dialog = Some(Dialog::Settings);
-        }
-    }
-
     fn content(&mut self, ui: &mut Ui, rect: Rect) {
         let ctx = ui.ctx().clone();
         if self.page == Page::Home {
-            match self.home.show(ui, rect, &self.settings.folders, self.dialog.is_none()) {
+            let has_keyboard = self.dialog.is_none();
+            match self.home.show(ui, rect, &self.settings.folders, &self.library.clients, has_keyboard) {
                 Some(home::Action::Open(path)) => self.open(path, Start::Playing, &ctx),
                 Some(home::Action::Browse) => self.pick(&ctx, None),
+                Some(home::Action::Settings) => self.dialog = Some(Dialog::Settings),
+                Some(home::Action::Help) => self.dialog = Some(Dialog::Help),
                 None => {}
             }
             return;
         }
-        let area =
-            Rect::from_min_max(rect.min, pos2(rect.left() + recent::WIDTH, rect.bottom() - playbar::HEIGHT - PADDING));
+        let area = Rect::from_min_max(rect.min, pos2(rect.left() + recent::WIDTH, rect.bottom() - playbar::HEIGHT));
         let chosen = self.show_recent.then(|| {
             // It is drawn later but gets the clicks first.
             let layer =
@@ -494,9 +467,8 @@ impl App {
             self.open(path, Start::Playing, &ctx);
         }
         if self.waiting {
-            paper(ui.painter(), rect);
             let spinner = Rect::from_center_size(rect.center(), vec2(48.0, 48.0));
-            ui.put(spinner, egui::Spinner::new().size(40.0).color(PRIMARY));
+            ui.put(spinner, egui::Spinner::new().size(40.0).color(ACCENT));
             return;
         }
         let Some(viewer) = &mut self.viewer else { return };
@@ -508,6 +480,8 @@ impl App {
             ctx.request_repaint();
         }
         match action {
+            Some(playbar::Action::Library) => self.page = Page::Home,
+            Some(playbar::Action::Recent) => self.show_recent = !self.show_recent,
             Some(playbar::Action::Settings) => self.dialog = Some(Dialog::Settings),
             Some(playbar::Action::Help) => self.dialog = Some(Dialog::Help),
             Some(playbar::Action::Open) => self.pick(&ctx, None),
@@ -539,24 +513,22 @@ impl App {
         let mut answer = None;
         let place = egui::Area::new(egui::Id::unique("arrival"))
             .order(egui::Order::Foreground)
-            .anchor(Align2::CENTER_TOP, vec2(SIDEBAR * 0.5, 28.0));
+            .anchor(Align2::CENTER_TOP, vec2(0.0, 76.0));
         place.show(ctx, |ui| {
-            let fill = Color32::from_rgb(50, 50, 50);
-            egui::Frame::new().fill(fill).corner_radius(RADIUS).inner_margin(egui::Margin::symmetric(16, 8)).show(
-                ui,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("New play").font(medium(14.0)).color(PRIMARY));
-                        ui.label(&arrival.name);
-                        if button(ui, icon::PLAY, "Open").clicked() {
-                            answer = Some(true);
-                        }
-                        if close_button(ui, 14.0, "Keep watching this one").clicked() {
-                            answer = Some(false);
-                        }
-                    });
-                },
-            );
+            let margin = egui::Margin { left: 16, right: 6, top: 6, bottom: 6 };
+            egui::Frame::new().fill(SELECTED).inner_margin(margin).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("New play").font(bold(14.0)));
+                    ui.label(&arrival.name);
+                    let (open, _) = ui.allocate_exact_size(vec2(72.0, 32.0), Sense::hover());
+                    if main_button(ui, open, "Open", 14.0).clicked() {
+                        answer = Some(true);
+                    }
+                    if close_button(ui, 14.0, "Keep watching this one").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
         });
         if let Some(open) = answer
             && let Some(arrival) = self.arrival.take()
@@ -580,14 +552,14 @@ impl App {
         let width = (screen.width() - 200.0).max(200.0);
         let text = elided(&painter, &toast.text, regular(14.0), faded(TEXT, shown), width);
         let size = text.size() + vec2(56.0, 24.0);
-        let center = pos2(screen.center().x + SIDEBAR * 0.5, screen.bottom() - 124.0 + (1.0 - shown) * 12.0);
+        let center = pos2(screen.center().x, screen.bottom() - 150.0 + (1.0 - shown) * 12.0);
         let rect = Rect::from_center_size(center, size);
         let (fill, glyph) = if toast.is_error {
-            (Color32::from_rgb(140, 44, 44), icon::WARNING_CIRCLE)
+            (Color32::from_rgb(120, 30, 46), icon::WARNING_CIRCLE)
         } else {
-            (Color32::from_rgb(50, 50, 50), icon::INFO)
+            (SELECTED, icon::INFO)
         };
-        painter.rect_filled(rect, 6, faded(fill, shown));
+        painter.rect_filled(rect, 0, faded(fill, shown));
         painter.text(pos2(rect.left() + 24.0, center.y), Align2::CENTER_CENTER, glyph, icons(18.0), faded(TEXT, shown));
         painter.galley(pos2(rect.left() + 42.0, center.y - text.size().y * 0.5), text, TEXT);
         ctx.request_repaint_after(Duration::from_millis(if shown < 1.0 { 16 } else { 200 }));
@@ -632,9 +604,7 @@ impl eframe::App for App {
         self.shortcuts(&ctx);
         let screen = ctx.content_rect();
         ui.painter().rect_filled(screen, 0, BACKGROUND);
-        self.sidebar(ui, Rect::from_min_size(screen.min, vec2(SIDEBAR, screen.height())));
-        let content = Rect::from_min_max(pos2(screen.left() + SIDEBAR, screen.top()), screen.max).shrink(PADDING);
-        self.content(ui, content);
+        self.content(ui, screen);
         self.dialogs(&ctx);
         self.show_arrival(&ctx);
         self.show_toast(&ctx);
@@ -717,7 +687,7 @@ mod tests {
             let (w, h) = s.split_once('x')?;
             Some(vec2(w.parse().ok()?, h.parse().ok()?))
         });
-        let mut harness = Harness::builder().with_size(size.unwrap_or(vec2(1440.0, 860.0))).wgpu().build_eframe(|cc| {
+        let mut harness = Harness::builder().with_size(size.unwrap_or(vec2(1600.0, 900.0))).wgpu().build_eframe(|cc| {
             cc.egui_ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
             App::new(cc, Message::Open(replay), channel().1)
         });
@@ -735,11 +705,17 @@ mod tests {
         let viewer = app.viewer.as_ref().unwrap();
         viewer.clock.pause();
         let session = viewer.session.clone();
-        let misses = &session.analysis.misses;
-        for (n, miss) in misses.iter().step_by((misses.len() / 4).max(1)).take(4).enumerate() {
-            harness.state().viewer.as_ref().unwrap().clock.seek(session.moment(miss) + 1.0);
-            shot(&mut harness, &format!("miss{n}.png"));
-        }
+        let causes = |harness: &mut Harness<App>, suffix: &str| {
+            let session = harness.state().viewer.as_ref().unwrap().session.clone();
+            for cause in rewind_core::analysis::Cause::ALL {
+                let same: Vec<_> = session.analysis.misses.iter().filter(|m| m.cause == cause).collect();
+                if let Some(miss) = same.get(same.len() / 2) {
+                    harness.state().viewer.as_ref().unwrap().clock.seek(session.moment(miss) + 1.0);
+                    shot(harness, &format!("{}{suffix}.png", cause.label().replace(' ', "-")));
+                }
+            }
+        };
+        causes(&mut harness, "");
         let slider = session.map.objects.iter().skip(40).find(|o| o.slider().is_some_and(|s| s.spans > 1));
         if let Some(slider) = slider.or(session.map.objects.iter().find(|o| o.slider().is_some())) {
             harness.state().viewer.as_ref().unwrap().clock.seek(slider.time + slider.duration() * 0.3);
@@ -758,6 +734,7 @@ mod tests {
             assert_eq!(counts, [t.miss, t.slider_breaks, t.meh, t.ok].map(|n| n as usize));
         }
         shot(&mut harness, "other-rules.png");
+        causes(&mut harness, "-other");
         harness.state_mut().viewer.as_mut().unwrap().set_ruleset(session.ruleset);
         harness.state_mut().dialog = Some(Dialog::Settings);
         shot(&mut harness, "settings.png");
@@ -766,6 +743,30 @@ mod tests {
         settle(&mut harness, |app| app.home.has_scores());
         std::thread::sleep(Duration::from_millis(1500));
         shot(&mut harness, "home.png");
+        for (size, name) in [(vec2(1100.0, 640.0), "home-small.png"), (vec2(780.0, 500.0), "home-tiny.png")] {
+            harness.set_size(size);
+            shot(&mut harness, name);
+        }
+        harness.state_mut().page = Page::Analyzer;
+        for (size, name) in [(vec2(1100.0, 640.0), "small.png"), (vec2(780.0, 500.0), "tiny.png")] {
+            harness.set_size(size);
+            shot(&mut harness, name);
+        }
+        harness.set_size(vec2(1600.0, 900.0));
+        for (page, place, name) in
+            [(Page::Analyzer, pos2(1574.0, 856.0), "menu.png"), (Page::Home, pos2(1134.0, 30.0), "home-menu.png")]
+        {
+            harness.state_mut().page = page;
+            harness.step();
+            harness.hover_at(place);
+            harness.step();
+            harness.drag_at(place);
+            harness.step();
+            harness.drop_at(place);
+            shot(&mut harness, name);
+            harness.key_press(Key::Escape);
+            harness.step();
+        }
         let first = harness.state().home.scores()[0].clone();
         let ctx = harness.ctx.clone();
         let app = harness.state_mut();

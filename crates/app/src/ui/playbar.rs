@@ -1,190 +1,172 @@
 //! The bar at the bottom: play controls, timeline and playback options.
 
+use super::hud;
 use super::theme::*;
-use crate::render::playfield::{MEH, MISS};
+use crate::render::playfield::{MEH, MISS, OK};
 use crate::session::EventKind;
 use crate::settings::Settings;
 use crate::viewer::Viewer;
-use egui::{Align, Align2, Color32, CursorIcon, Layout, Pos2, Rect, Sense, Shape, Stroke, Ui, UiBuilder, pos2, vec2};
-use rewind_core::sim::Ruleset;
+use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
-pub const HEIGHT: f32 = 64.0;
+pub const HEIGHT: f32 = 92.0;
 pub const SPEEDS: [f64; 7] = [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0];
 
-pub fn event_colour(kind: EventKind) -> Color32 {
+fn event_colour(kind: EventKind) -> Color32 {
     match kind {
         EventKind::Miss => colour(MISS),
-        EventKind::SliderBreak => Color32::from_rgb(255, 112, 30),
+        EventKind::SliderBreak => Color32::from_rgb(255, 139, 61),
         EventKind::Meh => colour(MEH),
-        EventKind::Ok => Color32::from_rgb(102, 220, 40),
+        EventKind::Ok => colour(OK),
     }
-}
-
-pub fn clock_text(time: f64) -> (String, String) {
-    let total = time.max(0.0) as u64;
-    (format!("{}:{:02}", total / 60_000, total / 1000 % 60), format!(".{:03}", total % 1000))
 }
 
 pub enum Action {
+    Library,
+    Recent,
+    Open,
+    Screenshot,
     Settings,
     Help,
-    Screenshot,
-    Open,
 }
 
 pub fn show(ui: &mut Ui, rect: Rect, viewer: &mut Viewer, settings: &mut Settings) -> Option<Action> {
-    paper(ui.painter(), rect);
-    let inner = rect.shrink2(vec2(12.0, 0.0));
-    let mut action = None;
+    ui.painter().rect_filled(rect, 0, BAR);
+    let middle = rect.top() + 48.0;
+    let at = |x: f32, width: f32| Rect::from_center_size(pos2(x, middle), vec2(width, 44.0));
 
-    let mut right = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)));
-    right.spacing_mut().item_spacing.x = 4.0;
-    action = more_menu(&mut right).or(action);
-    if icon_button(&mut right, icon::GEAR, 22.0, TEXT, "Settings").clicked() {
-        action = Some(Action::Settings);
-    }
-    let tint = if viewer.hidden { PRIMARY } else { DISABLED };
-    let eye = if viewer.hidden { icon::EYE_SLASH } else { icon::EYE };
-    if icon_button(&mut right, eye, 22.0, tint, "Hidden (F)").clicked() {
-        viewer.hidden = !viewer.hidden;
-    }
-    speed_menu(&mut right, viewer);
-    volume_menu(&mut right, settings);
-    divider(&mut right);
-    rules_switch(&mut right, viewer);
-    divider(&mut right);
-    if rect.width() > 940.0 {
-        event_chips(&mut right, viewer, settings);
-        divider(&mut right);
-    }
-    let end = right.min_rect().left();
-
-    let area = Rect::from_min_max(inner.min, pos2(end - 8.0, inner.bottom()));
-    let mut left = ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Center)));
-    left.spacing_mut().item_spacing.x = 2.0;
-    if icon_button(&mut left, icon::SKIP_BACK, 18.0, SECONDARY, "Previous event (Q)").clicked() {
+    if transport(ui, at(rect.left() + 50.0, 36.0), "Previous miss (Q)", Transport::Previous) {
         viewer.jump(-1, &settings.shown_events);
     }
-    let glyph = if viewer.clock.is_playing() { icon::PAUSE_CIRCLE } else { icon::PLAY_CIRCLE };
-    if icon_button(&mut left, glyph, 38.0, TEXT, "Play or pause (Space)").clicked() {
+    let play = if viewer.clock.is_playing() { Transport::Pause } else { Transport::Play };
+    if transport(ui, at(rect.left() + 100.0, 48.0), "Play or pause (Space)", play) {
         viewer.toggle();
     }
-    if icon_button(&mut left, icon::SKIP_FORWARD, 18.0, SECONDARY, "Next event (E)").clicked() {
+    if transport(ui, at(rect.left() + 150.0, 36.0), "Next miss (E)", Transport::Next) {
         viewer.jump(1, &settings.shown_events);
     }
-    left.add_space(6.0);
-    let (time, millis) = clock_text(viewer.clock.now());
-    let (space, _) = left.allocate_exact_size(vec2(74.0, 24.0), Sense::hover());
-    let painter = left.painter();
-    let end = painter.text(space.left_center(), Align2::LEFT_CENTER, time, regular(16.0), TEXT);
-    painter.text(end.right_center(), Align2::LEFT_CENTER, millis, regular(16.0), DISABLED);
+    let now = viewer.clock.now().max(0.0);
+    let text = format!("{}.{:03}", hud::clock(now), now as u64 % 1000);
+    ui.painter().text(pos2(rect.left() + 246.0, middle), Align2::RIGHT_CENTER, text, medium(18.0), TEXT);
 
-    let start = left.min_rect().right() + 6.0;
-    let (length, _) = clock_text(viewer.session.end_time());
-    let end = left.painter().text(area.right_center(), Align2::RIGHT_CENTER, length, regular(16.0), TEXT).left();
-    let track = Rect::from_min_max(pos2(start, area.top()), pos2(end - 14.0, area.bottom()));
+    let right = rect.right();
+    let track = Rect::from_min_max(pos2(rect.left() + 260.0, rect.top()), pos2(right - 176.0, rect.bottom()));
     if track.width() > 40.0 {
-        timeline(&mut left, track, viewer, settings);
+        timeline(ui, track, viewer, settings);
     }
-    action
+    let length = hud::clock(viewer.session.end_time());
+    let quiet = faded(TEXT, 0.55);
+    ui.painter().text(pos2(right - 142.0, middle), Align2::CENTER_CENTER, length, regular(14.0), quiet);
+    speed_menu(ui, at(right - 96.0, 36.0), viewer);
+    volume_menu(ui, at(right - 58.0, 34.0), settings);
+    more_menu(ui, at(right - 26.0, 30.0), viewer, settings)
 }
 
-fn divider(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(9.0, 28.0), Sense::hover());
-    ui.painter().vline(rect.center().x, rect.y_range(), Stroke::new(1.0, Color32::from_rgb(64, 64, 64)));
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Transport {
+    Previous,
+    Play,
+    Pause,
+    Next,
 }
 
-/// Chooses which client's rules judge the replay.
-fn rules_switch(ui: &mut Ui, viewer: &mut Viewer) {
-    let original = Ruleset::of(&viewer.session.replay);
-    // The layout goes from right to left.
-    for ruleset in [Ruleset::Lazer, Ruleset::Stable] {
-        let tip = if ruleset == original {
-            format!("Judge with the rules of osu!{}, where it was played (R)", ruleset.name())
-        } else {
-            format!("Judge the same input with the rules of osu!{} (R)", ruleset.name())
-        };
-        let on = viewer.session.ruleset == ruleset;
-        if chip(ui, ruleset.name(), client_colour(ruleset), on).on_hover_text(tip).clicked() {
-            viewer.set_ruleset(ruleset);
+fn transport(ui: &Ui, rect: Rect, tip: &str, kind: Transport) -> bool {
+    let response = ui.interact(rect, ui.scope_id().with(tip), Sense::click());
+    hover_square(ui, rect, &response);
+    let painter = ui.painter();
+    let c = rect.center();
+    let bar = |x: f32, width: f32, half: f32| {
+        painter.rect_filled(Rect::from_center_size(c + vec2(x, 0.0), vec2(width, half * 2.0)), 0, TEXT);
+    };
+    // From the flat side to the tip.
+    let triangle = |from: f32, to: f32, half: f32| {
+        let mut points = vec![c + vec2(from, -half), c + vec2(to, 0.0), c + vec2(from, half)];
+        if to < from {
+            points.reverse();
+        }
+        painter.add(Shape::convex_polygon(points, TEXT, Stroke::NONE));
+    };
+    match kind {
+        Transport::Previous => {
+            bar(-10.0, 4.0, 13.0);
+            triangle(12.0, -6.0, 13.0);
+        }
+        Transport::Next => {
+            triangle(-12.0, 6.0, 13.0);
+            bar(10.0, 4.0, 13.0);
+        }
+        Transport::Play => triangle(-16.0, 16.0, 20.0),
+        Transport::Pause => {
+            bar(-8.0, 9.0, 18.0);
+            bar(8.0, 9.0, 18.0);
         }
     }
+    response.on_hover_text(tip).clicked()
 }
 
-fn event_chips(ui: &mut Ui, viewer: &Viewer, settings: &mut Settings) {
-    let names = ["miss", "break", "50", "100"];
-    let tips = ["Misses", "Slider breaks", "50s", "100s"];
-    // The layout goes from right to left.
-    for i in (0..4).rev() {
-        let kind = EventKind::ALL[i];
-        let count = viewer.event_counts[i];
-        let label = format!("{} {count}", names[i]);
-        let tip = format!("{} on the timeline, and where the arrows jump to", tips[i]);
-        if chip(ui, &label, event_colour(kind), settings.shown_events[i]).on_hover_text(tip).clicked() {
-            settings.shown_events[i] = !settings.shown_events[i];
-        }
-    }
-}
-
+/// How hard the map is along the way, with the mistakes under it.
 fn timeline(ui: &mut Ui, area: Rect, viewer: &mut Viewer, settings: &Settings) {
+    const HEIGHT: f32 = 38.0;
     let response = ui.interact(area, ui.scope_id().with("timeline"), Sense::click_and_drag());
-    let rail = Rect::from_center_size(area.center(), vec2(area.width(), 6.0));
     let session = viewer.session.clone();
     let (start, end) = (viewer.start.min(0.0), session.end_time());
-    let x_of = |time: f64| egui::remap(time as f32, start as f32..=end as f32, rail.x_range());
+    let x_of = |time: f64| egui::remap(time as f32, start as f32..=end as f32, area.x_range());
     let painter = ui.painter();
+    let ground = area.top() + 48.0;
+    let time = viewer.clock.now();
+    let now = x_of(time).clamp(area.left(), area.right());
 
-    // Difficulty graph, resting on the rail.
     if let (Some(first), Some(last)) = (session.map.objects.first(), session.map.objects.last()) {
         let (from, to) = (x_of(first.time), x_of(last.end_time));
         let step = (to - from) / (session.strain.len().max(2) - 1) as f32;
-        let played = x_of(viewer.clock.now());
-        let height = rail.top() - area.top() - 8.0;
         let mut mesh = egui::Mesh::default();
         for (i, value) in session.strain.iter().enumerate() {
             let x = from + i as f32 * step;
-            let tint = if x <= played { 70 } else { 34 };
-            mesh.colored_vertex(pos2(x, rail.top() - value * height), Color32::from_white_alpha(tint));
-            mesh.colored_vertex(pos2(x, rail.top()), Color32::from_white_alpha(tint / 3));
+            mesh.colored_vertex(pos2(x, ground - value.max(0.04) * HEIGHT), Color32::WHITE);
+            mesh.colored_vertex(pos2(x, ground), Color32::WHITE);
             if i > 0 {
                 let v = i as u32 * 2;
                 mesh.add_triangle(v - 2, v - 1, v);
                 mesh.add_triangle(v - 1, v + 1, v);
             }
         }
-        painter.add(Shape::mesh(mesh));
+        // The same shape twice, each half with its colour.
+        let halves = [(area.left()..=now, ACCENT), (now..=area.right(), EMPTY)];
+        for (part, tint) in halves {
+            let mut mesh = mesh.clone();
+            mesh.vertices.iter_mut().for_each(|v| v.color = tint);
+            let clip = Rect::from_x_y_ranges(part, area.y_range());
+            painter.with_clip_rect(clip.intersect(painter.clip_rect())).add(Shape::mesh(mesh));
+        }
     }
-
-    painter.rect_filled(rail, 3, Color32::from_white_alpha(56));
-    let now = x_of(viewer.clock.now()).clamp(rail.left(), rail.right());
-    painter.rect_filled(Rect::from_min_max(rail.min, pos2(now, rail.bottom())), 3, TEXT);
 
     // The most important events are drawn last, on top.
     for kind in EventKind::ALL.into_iter().rev().filter(|k| settings.shown_events[*k as usize]) {
-        let tint = event_colour(kind);
-        let (length, width) = if kind == EventKind::Miss { (12.0, 2.0) } else { (8.0, 1.0) };
+        let (top, height) =
+            if matches!(kind, EventKind::Miss | EventKind::SliderBreak) { (4.0, 22.0) } else { (8.0, 13.0) };
         let mut last = f32::NEG_INFINITY;
         for event in session.events.iter().filter(|e| e.kind == kind) {
             let x = x_of(event.time);
             if x - last >= 1.0 {
-                let y = rail.bottom() + 5.0;
-                painter.vline(x, y..=y + length, Stroke::new(width, tint));
+                let mark = Rect::from_min_size(pos2(x - 1.5, ground + top), vec2(3.0, height));
+                painter.rect_filled(mark, 0, event_colour(kind));
                 last = x;
             }
         }
     }
+    painter.rect_filled(Rect::from_x_y_ranges(now - 1.0..=now + 1.0, area.top() + 4.0..=ground + 4.0), 0, TEXT);
+    if session.miss_at(time).is_some() {
+        let mark = Rect::from_x_y_ranges(now - 3.0..=now + 3.0, ground + 4.0..=ground + 32.0);
+        painter.rect_filled(mark, 0, colour(MISS));
+    }
 
-    let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.dragged(), 0.12);
-    painter.circle_filled(pos2(now, rail.center().y), 5.0 + 3.0 * hover, TEXT);
     if response.hovered() || response.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
+    let time_at = |x: f32| egui::remap_clamp(x, area.x_range(), start as f32..=end as f32) as f64;
     if let Some(pointer) = response.interact_pointer_pos() {
-        let time = egui::remap_clamp(pointer.x, rail.x_range(), start as f32..=end as f32) as f64;
-        viewer.clock.seek(time);
+        viewer.clock.seek(time_at(pointer.x));
     } else if let Some(pointer) = response.hover_pos() {
-        let time = egui::remap_clamp(pointer.x, rail.x_range(), start as f32..=end as f32) as f64;
-        time_bubble(ui, pos2(pointer.x, area.top() - 14.0), &clock_text(time).0);
+        time_bubble(ui, pos2(pointer.x, area.top() - 14.0), &hud::clock(time_at(pointer.x)));
     }
 }
 
@@ -193,7 +175,7 @@ fn time_bubble(ui: &Ui, center: Pos2, text: &str) {
     let painter = ui.ctx().layer_painter(layer);
     let text = painter.layout_no_wrap(text.into(), medium(12.0), TEXT);
     let rect = Rect::from_center_size(center, text.size() + vec2(14.0, 8.0));
-    painter.rect_filled(rect, 4, Color32::from_rgb(97, 97, 97));
+    painter.rect_filled(rect, 0, SELECTED);
     painter.galley(rect.center() - text.size() * 0.5, text, TEXT);
 }
 
@@ -201,34 +183,36 @@ fn speed_label(speed: f64) -> String {
     format!("{}x", (speed * 100.0).round() / 100.0)
 }
 
-fn speed_menu(ui: &mut Ui, viewer: &mut Viewer) {
+fn speed_menu(ui: &mut Ui, rect: Rect, viewer: &mut Viewer) {
     let current = viewer.clock.state().speed;
-    let text = egui::RichText::new(speed_label(current)).font(regular(15.0));
-    let button = ui.add(egui::Button::new(text).frame(false).min_size(vec2(52.0, 32.0)));
+    let button = ui.interact(rect, ui.scope_id().with("speed"), Sense::click());
+    hover_square(ui, rect, &button);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, speed_label(current), medium(16.0), TEXT);
     egui::Popup::menu(&button.on_hover_text("Speed (Up and Down)")).align(egui::RectAlign::TOP).show(|ui| {
         ui.set_min_width(110.0);
         for speed in SPEEDS {
             let note = match speed {
-                0.75 => "  HT",
-                1.5 => "  DT",
+                0.75 => "HT",
+                1.5 => "DT",
                 _ => "",
             };
-            let label = format!("{}{note}", speed_label(speed));
-            if ui.selectable_label((speed - current).abs() < 1e-3, label).clicked() {
+            if menu_item(ui, (speed - current).abs() < 1e-3, &speed_label(speed), note) {
                 viewer.clock.set_speed(speed);
             }
         }
     });
 }
 
-fn volume_menu(ui: &mut Ui, settings: &mut Settings) {
+fn volume_menu(ui: &mut Ui, rect: Rect, settings: &mut Settings) {
     let glyph = match settings.effective_volume() {
         v if v <= 0.0 => icon::SPEAKER_X,
         v if v < 0.5 => icon::SPEAKER_LOW,
         _ => icon::SPEAKER_HIGH,
     };
-    let button = icon_button(ui, glyph, 22.0, TEXT, "Volume (M to mute)");
-    egui::Popup::menu(&button)
+    let button = ui.interact(rect, ui.scope_id().with("volume"), Sense::click());
+    hover_square(ui, rect, &button);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icons(24.0), TEXT);
+    egui::Popup::menu(&button.on_hover_text("Volume (M to mute)"))
         .align(egui::RectAlign::TOP)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
@@ -244,23 +228,38 @@ fn volume_menu(ui: &mut Ui, settings: &mut Settings) {
         });
 }
 
-fn more_menu(ui: &mut Ui) -> Option<Action> {
+fn more_menu(ui: &mut Ui, rect: Rect, viewer: &mut Viewer, settings: &mut Settings) -> Option<Action> {
     let mut action = None;
-    let button = icon_button(ui, "", 22.0, TEXT, "More");
-    for i in -1..=1 {
-        ui.painter().circle_filled(button.rect.center() + vec2(0.0, i as f32 * 6.0), 2.0, TEXT);
-    }
+    let button = dots_button(ui, rect);
     egui::Popup::menu(&button).align(egui::RectAlign::TOP_END).show(|ui| {
-        ui.set_min_width(170.0);
-        if ui.selectable_label(false, format!("{}  Open replay…", icon::FOLDER_OPEN)).clicked() {
-            action = Some(Action::Open);
+        ui.set_min_width(230.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let mut act = |ui: &mut Ui, label: &str, shortcut: &str, does: Action| {
+            if menu_item(ui, false, label, shortcut) {
+                action = Some(does);
+            }
+        };
+        act(ui, "Library", "Esc", Action::Library);
+        act(ui, "Recent plays", "L", Action::Recent);
+        act(ui, "Open .osr", "Ctrl+O", Action::Open);
+        act(ui, "Save a screenshot", "", Action::Screenshot);
+        ui.separator();
+        if menu_item(ui, viewer.hidden, "Hidden", "F") {
+            viewer.hidden = !viewer.hidden;
         }
-        if ui.selectable_label(false, format!("{}  Take screenshot", icon::CAMERA)).clicked() {
-            action = Some(Action::Screenshot);
+        if menu_item(ui, settings.show_panels, "Side panel", "H") {
+            settings.show_panels = !settings.show_panels;
         }
-        if ui.selectable_label(false, format!("{}  Shortcuts", icon::KEYBOARD)).clicked() {
-            action = Some(Action::Help);
+        ui.separator();
+        ui.label(egui::RichText::new("On the timeline").font(regular(12.0)).color(SECONDARY));
+        for (i, name) in ["Misses", "Slider breaks", "50s", "100s"].into_iter().enumerate() {
+            if menu_item(ui, settings.shown_events[i], name, &viewer.event_counts[i].to_string()) {
+                settings.shown_events[i] = !settings.shown_events[i];
+            }
         }
+        ui.separator();
+        act(ui, "Settings", "", Action::Settings);
+        act(ui, "Shortcuts", "", Action::Help);
     });
     action
 }

@@ -1,6 +1,5 @@
 //! The page where a replay is watched.
 
-use super::theme::*;
 use super::{hud, playbar};
 use crate::render::gpu::SceneCallback;
 use crate::render::playfield::{self, Options, View};
@@ -9,11 +8,8 @@ use crate::settings::Settings;
 use crate::viewer::Viewer;
 use egui::{Pos2, Rect, Sense, Ui, pos2, vec2};
 use egui_wgpu::wgpu::TextureFormat;
+use rewind_core::analysis::Detail;
 use rewind_core::math::Vec2;
-
-const GAP: f32 = 16.0;
-const EDGE: f32 = 12.0;
-const KEYS_HEIGHT: f32 = 84.0;
 
 pub fn show(
     ui: &mut Ui,
@@ -23,81 +19,69 @@ pub fn show(
     target: TextureFormat,
 ) -> Option<playbar::Action> {
     let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - playbar::HEIGHT), rect.max);
-    let canvas = Rect::from_min_max(rect.min, pos2(rect.right(), bar.top() - GAP));
-    if canvas.is_positive() {
-        show_canvas(ui, canvas, viewer, settings, target);
+    // Narrow windows need the room for the playfield.
+    let side = if settings.show_panels && rect.width() > 960.0 { hud::PANEL_WIDTH } else { 0.0 };
+    let stage = Rect::from_min_max(rect.min, pos2(rect.right() - side, bar.top()));
+    if stage.is_positive() {
+        show_stage(ui, stage, viewer, settings, target);
+    }
+    if side > 0.0 {
+        hud::panel(ui, Rect::from_min_max(stage.right_top(), pos2(rect.right(), bar.top())), viewer);
     }
     playbar::show(ui, bar, viewer, settings)
 }
 
-fn show_canvas(ui: &mut Ui, canvas: Rect, viewer: &mut Viewer, settings: &Settings, target: TextureFormat) {
+fn show_stage(ui: &mut Ui, stage: Rect, viewer: &mut Viewer, settings: &Settings, target: TextureFormat) {
     let ppp = ui.ctx().pixels_per_point();
-    let response = ui.interact(canvas, ui.scope_id().with("canvas"), Sense::click());
+    let response = ui.interact(stage, ui.scope_id().with("stage"), Sense::click());
     if response.clicked() {
         viewer.toggle();
     }
     let session = viewer.session.clone();
     let time = viewer.clock.now();
 
-    // The panels leave the middle free unless the window is too narrow for them.
-    let panels = settings.show_panels && canvas.width() > 940.0 && canvas.height() > 420.0;
-    let side = if panels { hud::PANEL_WIDTH + EDGE } else { 0.0 };
-    let middle = Rect::from_min_max(
-        pos2(canvas.left() + side + EDGE, canvas.top() + EDGE),
-        pos2(canvas.right() - side - EDGE, canvas.bottom() - EDGE),
-    );
-    let keys = Rect::from_min_size(middle.min, vec2(middle.width(), KEYS_HEIGHT));
-    let field =
-        Rect::from_min_max(pos2(middle.left(), keys.bottom() + 6.0), pos2(middle.right(), middle.bottom() - 40.0));
+    let lanes = Rect::from_min_size(stage.min, vec2(stage.width(), hud::LANES_HEIGHT));
+    let field = Rect::from_min_max(pos2(stage.left(), lanes.bottom() + 38.0), stage.max - vec2(0.0, 4.0));
 
-    let size = [(canvas.width() * ppp).round().max(1.0) as u32, (canvas.height() * ppp).round().max(1.0) as u32];
-    let to_pixels = |p: Pos2| Vec2 { x: (p.x - canvas.left()) * ppp, y: (p.y - canvas.top()) * ppp };
+    let size = [(stage.width() * ppp).round().max(1.0) as u32, (stage.height() * ppp).round().max(1.0) as u32];
+    let to_pixels = |p: Pos2| Vec2 { x: (p.x - stage.left()) * ppp, y: (p.y - stage.top()) * ppp };
     let view = View::fit(to_pixels(field.min), to_pixels(field.max), session.map.radius);
     let mut scene = Scene {
         size,
-        corner: RADIUS as f32 * ppp,
         dim: settings.background_dim,
-        blur: settings.background_blur,
+        blur: settings.blur,
         picture: viewer.picture.clone(),
         ..Default::default()
     };
     let options = Options { hidden: viewer.hidden, show_border: settings.show_border };
     playfield::draw(&mut scene, &session, view, time, &options);
-    ui.painter().add(egui_wgpu::Callback::new_paint_callback(canvas, SceneCallback { scene, target }));
+    ui.painter().add(egui_wgpu::Callback::new_paint_callback(stage, SceneCallback { scene, target }));
 
-    let miss = session.miss_at(time);
-    if let Some(miss) = miss {
+    let over_stage = ui.painter().with_clip_rect(stage);
+    hud::totals(&over_stage, stage, viewer);
+    hud::hit_error(ui, pos2(stage.center().x, stage.bottom() - 19.0), viewer);
+    if let Some(miss) = session.miss_at(time) {
         let on_screen = |p: Vec2| {
             let p = view.at(p);
-            canvas.min + vec2(p.x, p.y) / ppp
+            stage.min + vec2(p.x, p.y) / ppp
         };
-        let (at, note) = (on_screen(miss.cursor), on_screen(session.map.objects[miss.object].pos));
-        let since = (time - session.moment(miss)) / session.rules.rate;
-        let opacity = 1.0 - ((since - 450.0) / 250.0).clamp(0.0, 1.0) as f32;
-        hud::miss_label(ui.painter(), at, note, canvas.shrink(8.0), miss, opacity);
+        let note = |object: usize| on_screen(session.map.objects[object].pos);
+        let places = hud::Places {
+            cursor: on_screen(miss.cursor),
+            note: note(miss.object),
+            pending: if let Detail::Pending(n) = miss.detail { Some(note(n)) } else { None },
+            radius: session.map.radius * view.scale / ppp,
+        };
+        hud::miss_label(&over_stage, &places, stage.shrink(8.0), &session, miss, session.miss_opacity(miss, time));
     }
+    let on_lanes = hud::lanes(ui, lanes, viewer);
 
-    let on_keys = hud::keys_overlay(ui, keys, viewer);
-    hud::hit_error(ui, pos2(field.center().x, middle.bottom() - 14.0), viewer);
-    if panels {
-        hud::stats(ui, pos2(canvas.left() + EDGE, canvas.top() + EDGE), viewer);
-        let left = canvas.right() - EDGE - hud::PANEL_WIDTH;
-        let mut y = canvas.top() + EDGE;
-        y += hud::aim(ui, pos2(left, y), viewer) + 8.0;
-        y += hud::causes(ui, pos2(left, y), viewer) + 8.0;
-        let room = canvas.bottom() - EDGE - 54.0 - y;
-        if let Some(miss) = miss.filter(|_| room > 112.0) {
-            hud::miss_details(ui, pos2(left, y), &session, miss);
-        }
-        hud::key_counters(ui, canvas.max - vec2(EDGE, EDGE), viewer);
-    }
-
-    if response.hovered() || on_keys.hovered() {
+    if response.hovered() || on_lanes.hovered() {
         wheel(ui, viewer);
     }
 }
 
-/// The wheel moves through the replay, or zooms the key overlay while Alt is held.
+/// The wheel moves through the replay, or zooms the keys while Alt is held.
 fn wheel(ui: &Ui, viewer: &mut Viewer) {
     let (scroll, alt) = ui.input(|i| (i.smooth_scroll_delta().y, i.modifiers.alt));
     if scroll == 0.0 {

@@ -14,7 +14,7 @@ const DISTANCE: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Globals {
     size: [f32; 2],
-    corner: f32,
+    unused: f32,
     to_linear: f32,
     dim: f32,
     blur: f32,
@@ -283,7 +283,7 @@ impl Renderer {
         });
         let globals = Globals {
             size: [width, height],
-            corner: scene.corner,
+            unused: 0.0,
             to_linear: if self.to_linear { 1.0 } else { 0.0 },
             dim: scene.dim,
             blur: scene.blur,
@@ -292,7 +292,7 @@ impl Renderer {
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
         let canvas = self.canvas.as_ref().expect("created above");
-        let base = wgpu::Color { r: 0.027, g: 0.027, b: 0.035, a: 1.0 };
+        let base = wgpu::Color { r: 0.063, g: 0.07, b: 0.094, a: 1.0 };
         let mut pass = begin(encoder, "scene", &canvas.color, wgpu::LoadOp::Clear(base));
         pass.set_bind_group(0, &self.globals_group, &[]);
         if let Some((_, group)) = &self.picture {

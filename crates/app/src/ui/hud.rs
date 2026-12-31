@@ -1,23 +1,22 @@
-//! Panels over the playfield that explain what is happening in the replay.
+//! What surrounds the playfield and explains what is happening in the replay.
 
 use super::theme::*;
 use crate::render::playfield::{GREAT, LEFT, MEH, MISS, OK, RIGHT, outcome_colour};
 use crate::session::Session;
 use crate::viewer::Viewer;
 use egui::{
-    Align2, Color32, CursorIcon, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
+    Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui,
+    UiBuilder, pos2, vec2,
 };
-use rewind_core::analysis::{Cause, Miss};
-use rewind_core::sim::{Outcome, Ruleset, Side};
+use rewind_core::analysis::{Cause, Detail, Miss};
+use rewind_core::sim::{Ruleset, Side};
 
-pub const PANEL_WIDTH: f32 = 232.0;
-const PAD: f32 = 14.0;
+pub const PANEL_WIDTH: f32 = 300.0;
+pub const LANES_HEIGHT: f32 = 60.0;
+const PAD: f32 = 20.0;
+const MISS_ROW: f32 = 34.0;
 
-fn heading(painter: &Painter, at: Pos2, text: &str) {
-    painter.text(at, Align2::LEFT_CENTER, text, medium(11.0), DISABLED);
-}
-
-fn signed(value: f64) -> String {
+pub fn signed(value: f64) -> String {
     let rounded = value.round() as i64;
     if rounded > 0 {
         format!("+{rounded}")
@@ -28,392 +27,483 @@ fn signed(value: f64) -> String {
     }
 }
 
-/// Song, player and running totals. Returns the height it used.
-pub fn stats(ui: &mut Ui, at: Pos2, viewer: &Viewer) -> f32 {
-    let session = &viewer.session;
-    let time = viewer.clock.now();
-    let now = session.timeline.at(time);
-    let last = session.timeline.last();
-    let replay = &session.replay;
-    let lazer = session.ruleset == Ruleset::Lazer;
-    let unsupported = replay.mods.unsupported();
-
-    let mut notes: Vec<(String, Color32)> = Vec::new();
-    if session.is_unfinished() {
-        notes.push(("The replay ends before the beatmap".into(), Color32::from_rgb(255, 183, 77)));
-    }
-    if !unsupported.is_empty() {
-        let text = format!("{} is not simulated, so results differ", unsupported.join(", "));
-        notes.push((text, Color32::from_rgb(255, 183, 77)));
-    }
-    let height = 334.0 + notes.len() as f32 * 18.0 + if notes.is_empty() { 0.0 } else { 6.0 };
-    let rect = Rect::from_min_size(at, vec2(PANEL_WIDTH, height));
-    glass(ui.painter(), rect);
-    let painter = ui.painter();
-    let (left, right) = (rect.left() + PAD, rect.right() - PAD);
-    let width = right - left;
-
-    let mut y = rect.top() + 12.0;
-    painter.galley(pos2(left, y), elided(painter, &session.title, medium(15.0), TEXT, width), TEXT);
-    y += 20.0;
-    let subtitle = format!("[{}]  {}", session.difficulty_name, session.artist);
-    painter.galley(pos2(left, y), elided(painter, &subtitle, regular(12.0), SECONDARY, width), SECONDARY);
-    y += 29.0;
-    let badges = mod_text(painter, &replay.mods, left, y, 13.0);
-    let x = if badges > left { badges + 8.0 } else { left };
-    let player = elided(painter, &replay.player, medium(13.0), PRIMARY, right - x);
-    painter.galley(pos2(x, y - player.size().y * 0.5), player, PRIMARY);
-
-    y += 34.0;
-    let accuracy = if lazer { now.accuracy() } else { now.stable_accuracy() };
-    painter.text(pos2(left, y), Align2::LEFT_CENTER, format!("{:.2}%", accuracy * 100.0), medium(28.0), TEXT);
-    let combo = painter.text(pos2(right, y - 7.0), Align2::RIGHT_CENTER, format!("{}x", now.combo), medium(17.0), TEXT);
-    painter.text(
-        pos2(right, combo.bottom() + 7.0),
-        Align2::RIGHT_CENTER,
-        format!("max {}x", now.max_combo),
-        regular(11.0),
-        DISABLED,
-    );
-
-    // Counts so far, at the end, and as stored in the replay.
-    y += 32.0;
-    let column = |i: usize| left + 66.0 + (width - 66.0) / 4.0 * (i as f32 + 0.5);
-    for (i, (name, tint)) in [("300", GREAT), ("100", OK), ("50", MEH), ("miss", MISS)].into_iter().enumerate() {
-        painter.text(pos2(column(i), y), Align2::CENTER_CENTER, name, medium(11.0), colour(tint));
-    }
-    let stored = ["great", "ok", "meh", "miss"].map(|name| replay.count(name) as u32);
-    let simulated = [last.great, last.ok, last.meh, last.miss];
-    let simulation = match (session.is_original(), session.ruleset) {
-        (true, _) => "Simulation",
-        (false, Ruleset::Lazer) => "In lazer",
-        (false, Ruleset::Stable) => "In stable",
-    };
-    let rows = [
-        ("Now", [now.great, now.ok, now.meh, now.miss], TEXT),
-        (simulation, simulated, SECONDARY),
-        ("Replay", stored, SECONDARY),
-    ];
-    for (name, counts, tint) in rows {
-        y += 18.0;
-        painter.text(pos2(left, y), Align2::LEFT_CENTER, name, regular(12.0), DISABLED);
-        for (i, count) in counts.into_iter().enumerate() {
-            let differs = name == simulation && count != stored[i];
-            let tint = if differs { Color32::from_rgb(255, 183, 77) } else { tint };
-            painter.text(pos2(column(i), y), Align2::CENTER_CENTER, count, medium(12.0), tint);
-        }
-    }
-
-    y += 16.0;
-    painter.hline(left..=right, y, Stroke::new(1.0, Color32::from_white_alpha(18)));
-    let rate = now.unstable_rate().map_or("–".into(), |v| format!("{v:.1}"));
-    let mean = now.mean_error().map_or("–".into(), |v| {
-        let side = if v > 0.0 { "late" } else { "early" };
-        format!("{:.1} ms {side}", v.abs())
-    });
-    let d = session.map.difficulty;
-    let pairs = [
-        ("Unstable rate", rate),
-        ("Mean hit", mean),
-        ("Slider breaks", now.slider_breaks.to_string()),
-        ("Missed ticks", now.ticks_missed.to_string()),
-        ("Missed slider ends", now.tails_missed.to_string()),
-        ("CS / AR / OD", format!("{} / {} / {}", short(d.cs), short(d.ar), short(d.od))),
-        ("Note lock", if session.rules.classic_note_lock { "stable".into() } else { "lazer".into() }),
-    ];
-    y -= 2.0;
-    for (name, value) in pairs {
-        y += 18.0;
-        painter.text(pos2(left, y), Align2::LEFT_CENTER, name, regular(12.0), SECONDARY);
-        painter.text(pos2(right, y), Align2::RIGHT_CENTER, value, medium(12.0), TEXT);
-    }
-    y += 6.0;
-    for (text, tint) in notes {
-        y += 18.0;
-        let text = elided(painter, &text, regular(11.5), tint, width);
-        painter.galley(pos2(left, y - text.size().y * 0.5), text, tint);
-    }
-    height
-}
-
 fn short(value: f32) -> String {
     let rounded = (value * 10.0).round() / 10.0;
     format!("{rounded}")
 }
 
-/// Where the cursor was at each note, turned so that the movement always goes up.
-pub fn aim(ui: &mut Ui, at: Pos2, viewer: &Viewer) -> f32 {
-    /// Circle radii between the centre and the edge of the meter.
-    const REACH: f32 = 1.75;
-    const RECENT: usize = 120;
+/// Accuracy, results and combo, straight on the background.
+pub fn totals(painter: &Painter, stage: Rect, viewer: &Viewer) {
     let session = &viewer.session;
     let time = viewer.clock.now();
-    let height = 238.0;
-    let rect = Rect::from_min_size(at, vec2(PANEL_WIDTH, height));
-    glass(ui.painter(), rect);
-    let painter = ui.painter().clone();
-    heading(&painter, pos2(rect.left() + PAD, rect.top() + 17.0), "AIM");
+    let now = session.timeline.at(time);
+    let left = stage.left() + 28.0;
+    let quiet = faded(TEXT, 0.62);
+    // Small windows get smaller numbers.
+    let k = (stage.height() / 808.0).clamp(0.6, 1.0);
 
-    let center = pos2(rect.center().x, rect.top() + 114.0);
-    let radius = 82.0 / REACH;
-    painter.circle_filled(center, radius, Color32::from_white_alpha(10));
-    painter.circle_stroke(center, radius, Stroke::new(1.5, Color32::from_white_alpha(130)));
-    painter.circle_stroke(center, radius * 0.5, Stroke::new(1.0, Color32::from_white_alpha(26)));
-    let axis = Stroke::new(1.0, Color32::from_white_alpha(22));
-    painter.hline(center.x - 82.0..=center.x + 82.0, center.y, axis);
-    painter.vline(center.x, center.y - 82.0..=center.y + 82.0, axis);
-    painter.text(pos2(center.x + 5.0, center.y - 78.0), Align2::LEFT_CENTER, "over", regular(10.0), DISABLED);
-    painter.text(pos2(center.x + 5.0, center.y + 78.0), Align2::LEFT_CENTER, "under", regular(10.0), DISABLED);
+    let accuracy = if session.ruleset == Ruleset::Lazer { now.accuracy() } else { now.stable_accuracy() };
+    let y = stage.top() + LANES_HEIGHT + 50.0 * k;
+    let text = format!("{:.2}", accuracy * 100.0);
+    let end = painter.text(pos2(left, y), Align2::LEFT_CENTER, text, medium(52.0 * k), TEXT);
+    painter.text(pos2(end.right() + 5.0, y + 8.0 * k), Align2::LEFT_CENTER, "%", medium(28.0 * k), quiet);
+    let y = y + 37.0 * k;
+    let rate = now.unstable_rate().map_or("–".into(), |v| format!("{v:.1}"));
+    let end = painter.text(pos2(left, y), Align2::LEFT_CENTER, format!("max {}x", now.max_combo), regular(14.0), quiet);
+    painter.text(pos2(end.right() + 14.0, y), Align2::LEFT_CENTER, format!("UR {rate}"), regular(14.0), quiet);
 
-    let points = &session.analysis.aim;
-    let seen = points.partition_point(|p| p.time <= time);
-    let response = ui.interact(rect, ui.scope_id().with("aim"), Sense::click());
-    let mut nearest: Option<(f32, usize)> = None;
-    for (n, p) in points[..seen].iter().enumerate().skip(seen.saturating_sub(RECENT)) {
-        let age = (seen - n) as f32 / RECENT as f32;
-        let mut offset = vec2(p.error.across, -p.error.along);
-        if offset.length() > REACH {
-            offset *= REACH / offset.length();
-        }
-        let position = center + offset * radius;
-        let tint = faded(colour(outcome_colour(p.outcome)), (1.0 - age).powf(1.5) * 0.85 + 0.15);
-        if p.outcome.is_hit() {
-            painter.circle_filled(position, 2.2, tint);
-        } else {
-            cross(&painter, position, 4.0, Stroke::new(2.0, faded(colour(MISS), 1.0 - age * 0.5)));
-        }
-        if let Some(pointer) = response.hover_pos() {
-            let distance = pointer.distance(position);
-            if distance < 8.0 && nearest.is_none_or(|(d, _)| distance < d) {
-                nearest = Some((distance, p.object));
-            }
-        }
+    let counts = [(now.great, GREAT, "300"), (now.ok, OK, "100"), (now.meh, MEH, "50"), (now.miss, MISS, "miss")];
+    // The names go in a column, next to the widest number.
+    let digits = counts.iter().map(|c| c.0.to_string().len()).max().unwrap_or(1) as f32;
+    let x = left + (digits * 13.0 * k).max(42.0 * k) + 10.0;
+    for (i, (count, tint, name)) in counts.into_iter().enumerate() {
+        let y = y + 51.0 * k + i as f32 * 30.0 * k;
+        painter.text(pos2(left, y), Align2::LEFT_CENTER, count, bold(22.0 * k), colour(tint));
+        painter.text(pos2(x, y + 2.0), Align2::LEFT_CENTER, name, regular(13.0), quiet);
     }
-    if let Some((_, object)) = nearest {
+
+    let y = stage.bottom() - 54.0 * k;
+    let text = now.combo.to_string();
+    let end = painter.text(pos2(left - 2.0, y), Align2::LEFT_CENTER, text, medium(72.0 * k), TEXT);
+    let end = painter.text(pos2(end.right() + 1.0, y + 12.0 * k), Align2::LEFT_CENTER, "x", medium(40.0 * k), quiet);
+    if let Some(lost) = session.timeline.lost_combo(time) {
+        let at = pos2(end.right() + 32.0 * k, y + 18.0 * k);
+        painter.text(at, Align2::LEFT_CENTER, format!("was {lost}x"), medium(18.0 * k), colour(MISS));
+    }
+}
+
+/// Everything about the replay as a whole: the song, the aim, the misses and more figures.
+pub fn panel(ui: &mut Ui, rect: Rect, viewer: &mut Viewer) {
+    ui.painter().rect_filled(rect, 0, PANEL);
+    let session = viewer.session.clone();
+    let (left, right) = (rect.left() + PAD, rect.right() - PAD);
+    let line = Stroke::new(1.0, LINE);
+
+    let block = Rect::from_min_size(pos2(rect.right() - 68.0, rect.top()), vec2(68.0, 68.0));
+    client_block(ui.painter(), block, Ruleset::of(&session.replay), 60.0);
+    names(ui, Rect::from_min_max(rect.min, pos2(block.left(), block.bottom())), &session);
+    let small = rect.height() < 640.0;
+    let meter = Rect::from_min_size(rect.min + vec2(0.0, 78.0), vec2(rect.width(), if small { 190.0 } else { 240.0 }));
+    aim(ui, meter, viewer);
+
+    let time = viewer.clock.now();
+    let y = meter.bottom() + 21.0;
+    average(ui.painter(), pos2(left, y), &session, time);
+    let top = y + 22.0;
+    ui.painter().hline(rect.x_range(), top, line);
+
+    let figures = figures(viewer);
+    let notes = notes(&session);
+    let row = 25.0;
+    let below = 16.0 + (figures.len() + 1) as f32 * row + notes.len() as f32 * 20.0;
+    // Only whole lines, and always at least one.
+    let rows = ((rect.bottom() - below - top - 17.0) / MISS_ROW).floor().max(1.0);
+    let rows = rows.min(session.analysis.misses.len().max(1) as f32);
+    let list = Rect::from_min_size(pos2(rect.left(), top + 1.0), vec2(rect.width(), rows * MISS_ROW + 16.0));
+    miss_list(ui, list, viewer);
+
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.hline(left..=right, list.bottom(), line);
+    let mut y = list.bottom() + 8.0 + row * 0.5;
+    for (name, value) in figures {
+        if y + 14.0 > rect.bottom() {
+            return;
+        }
+        painter.text(pos2(left, y), Align2::LEFT_CENTER, name, regular(14.0), MUTED);
+        painter.text(pos2(right, y), Align2::RIGHT_CENTER, value, medium(14.0), TEXT);
+        y += row;
+    }
+    if y + 14.0 > rect.bottom() {
+        return;
+    }
+    painter.text(pos2(left, y), Align2::LEFT_CENTER, "Rules", regular(14.0), MUTED);
+    rules(ui, pos2(right, y), viewer);
+    for note in notes {
+        y += 22.0;
+        let text = elided(&painter, &note, regular(12.0), WARNING, right - left);
+        painter.galley(pos2(left, y - text.size().y * 0.5), text, WARNING);
+    }
+}
+
+fn names(ui: &mut Ui, rect: Rect, session: &Session) {
+    let painter = ui.painter();
+    let left = rect.left() + PAD;
+    let width = rect.right() - left - 8.0;
+    let title = elided(painter, &session.title, bold(17.0), TEXT, width);
+    painter.galley(pos2(left, rect.top() + 28.0 - title.size().y * 0.5), title, TEXT);
+    let mut mods = session.replay.mods.clone();
+    if Ruleset::of(&session.replay) == Ruleset::Stable {
+        // It is how the simulation works, not something that the player chose.
+        mods.0.retain(|m| m.acronym != "CL");
+    }
+    // The name of the difficulty gives way to the mods.
+    let room = if mods.0.is_empty() { 0.0 } else { 14.0 + mods.0.len() as f32 * 19.0 };
+    let y = rect.top() + 50.0;
+    let name = elided(painter, &format!("[{}]", session.difficulty_name), regular(13.0), MUTED, width - room);
+    let end = left + name.size().x;
+    painter.galley(pos2(left, y - name.size().y * 0.5), name, MUTED);
+    mod_text(painter, &mods, end + 8.0, y, 13.0);
+    let about = format!(
+        "{} – {} [{}]\nPlayed by {}",
+        session.artist, session.title, session.difficulty_name, session.replay.player
+    );
+    ui.interact(rect, ui.scope_id().with("names"), Sense::hover()).on_hover_text(about);
+}
+
+/// Where the cursor was at each note, turned so that the movement always goes up.
+fn aim(ui: &mut Ui, rect: Rect, viewer: &Viewer) {
+    /// Circle radii between the centre and the edge of the meter.
+    const REACH: f32 = 1.46;
+    let session = &viewer.session;
+    let time = viewer.clock.now();
+    let painter = ui.painter();
+    let center = pos2(rect.center().x, rect.center().y - 2.0);
+    let arm = rect.height() * 0.483;
+    let radius = arm / REACH;
+    painter.circle_filled(center, radius, Color32::from_rgb(38, 43, 56));
+    let axis = Stroke::new(1.0, Color32::from_white_alpha(33));
+    painter.hline(center.x - arm..=center.x + arm, center.y, axis);
+    painter.vline(center.x, center.y - arm..=center.y + arm, axis);
+    painter.circle_stroke(center, radius, Stroke::new(2.0, Color32::WHITE));
+    let quiet = faded(TEXT, 0.55);
+    let left = rect.left() + PAD;
+    painter.text(pos2(left, rect.top() + 10.0), Align2::LEFT_CENTER, "past the note", regular(12.0), quiet);
+    painter.text(pos2(left, rect.bottom() - 13.0), Align2::LEFT_CENTER, "short of it", regular(12.0), quiet);
+
+    let place = |along: f32, across: f32| {
+        let offset = vec2(across, -along);
+        let reach = REACH - 0.06;
+        center + offset * (reach / offset.length().max(reach)) * radius
+    };
+    let response = ui.interact(rect, ui.scope_id().with("aim"), Sense::click());
+    let mut nearest: Option<(f32, f64)> = None;
+    let mut consider = |position: Pos2, moment: f64| {
+        let distance = response.hover_pos().map_or(f32::INFINITY, |p| p.distance(position));
+        if distance < 8.0 && nearest.is_none_or(|(d, _)| distance < d) {
+            nearest = Some((distance, moment));
+        }
+    };
+    let points = &session.analysis.aim;
+    let seen = &points[..points.partition_point(|p| p.time <= time)];
+    // The latest ones. All of them would only be a blot at the end of a long map.
+    for p in seen.iter().rev().filter(|p| p.outcome.is_hit()).take(300) {
+        let position = place(p.error.along, p.error.across);
+        painter.circle_filled(position, 2.0, faded(colour(outcome_colour(p.outcome)), 0.75));
+        consider(position, session.map.objects[p.object].time);
+    }
+    let current = session.miss_at(time).map(|m| m.object);
+    for miss in &session.analysis.misses {
+        let position = place(miss.aim.along, miss.aim.across);
+        let width = if current == Some(miss.object) { 5.0 } else { 3.0 };
+        cross(painter, position, 5.0, Stroke::new(width, colour(MISS)));
+        consider(position, session.moment(miss));
+    }
+    if let Some((_, moment)) = nearest {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         if response.clicked() {
-            viewer.stop_at(session.map.objects[object].time);
+            viewer.stop_at(moment);
         }
     }
-
-    let mean = session.analysis.mean_aim(time);
-    let text = mean.map_or("no notes yet".into(), |m| {
-        let along = if m.along >= 0.0 { "overaim" } else { "underaim" };
-        format!("{along} {:.0}%   sideways {:.0}%", m.along.abs() * 100.0, m.across.abs() * 100.0)
-    });
-    if let Some(m) = mean {
-        let position = center + vec2(m.across, -m.along) * radius;
-        painter.circle(position, 4.0, PRIMARY, Stroke::new(1.5, Color32::BLACK));
-    }
-    painter.text(pos2(center.x, rect.bottom() - 18.0), Align2::CENTER_CENTER, text, medium(12.0), TEXT);
-    height
 }
 
-fn cross(painter: &Painter, at: Pos2, arm: f32, stroke: Stroke) {
-    painter.line_segment([at - vec2(arm, arm), at + vec2(arm, arm)], stroke);
-    painter.line_segment([at - vec2(arm, -arm), at + vec2(arm, -arm)], stroke);
+fn average(painter: &Painter, at: Pos2, session: &Session, time: f64) {
+    let (start, strong) = match session.analysis.mean_aim(time) {
+        None => ("No notes yet", String::new()),
+        Some(mean) => match (mean.along * 100.0).round() {
+            0.0 => ("Average aim is ", "centered".into()),
+            v if v > 0.0 => ("Average aim is ", format!("{v:.0}% too far")),
+            v => ("Average aim is ", format!("{:.0}% short", -v)),
+        },
+    };
+    let end = painter.text(at, Align2::LEFT_CENTER, start, regular(16.0), TEXT);
+    painter.text(pos2(end.right(), at.y), Align2::LEFT_CENTER, strong, bold(16.0), TEXT);
 }
 
-/// How many misses each cause explains. Clicking one goes to the next miss of that kind.
-pub fn causes(ui: &mut Ui, at: Pos2, viewer: &Viewer) -> f32 {
+/// Every miss and its cause, in order. Clicking one goes there.
+fn miss_list(ui: &mut Ui, rect: Rect, viewer: &Viewer) {
+    const ROW: f32 = MISS_ROW;
     let session = &viewer.session;
-    let mut counts: Vec<(Cause, usize)> = Cause::ALL
-        .into_iter()
-        .map(|c| (c, session.analysis.misses.iter().filter(|m| m.cause == c).count()))
-        .filter(|(_, n)| *n > 0)
-        .collect();
-    counts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let mut misses: Vec<&Miss> = session.analysis.misses.iter().collect();
+    if misses.is_empty() {
+        let at = pos2(rect.left() + PAD, rect.top() + 8.0 + ROW * 0.5);
+        ui.painter().text(at, Align2::LEFT_CENTER, "No misses", regular(15.0), MUTED);
+        return;
+    }
+    misses.sort_by(|a, b| session.moment(a).total_cmp(&session.moment(b)));
+    let current = session.miss_at(viewer.clock.now()).map(|m| m.object);
 
-    let mut chips = Vec::new();
-    let (mut x, mut y) = (0.0, 0.0);
-    let width = PANEL_WIDTH - PAD * 2.0;
-    for (cause, count) in &counts {
-        let number = ui.painter().layout_no_wrap(count.to_string(), medium(12.0), cause_colour(*cause));
-        let label = ui.painter().layout_no_wrap(cause.label().into(), regular(12.0), TEXT);
-        let size = vec2(number.size().x + label.size().x + 23.0, 24.0);
-        if x > 0.0 && x + size.x > width {
-            (x, y) = (0.0, y + 29.0);
+    let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(0.0, 8.0))));
+    child.spacing_mut().item_spacing.y = 0.0;
+    child.spacing_mut().scroll = egui::style::ScrollStyle::floating();
+    // It can be a single line high.
+    let mut area = egui::ScrollArea::vertical().id_salt("misses").auto_shrink(false).min_scrolled_height(0.0);
+    // Follows the replay, but leaves the list alone while nothing changes.
+    let memory = ui.scope_id().with("listed miss");
+    if ui.data(|d| d.get_temp::<Option<usize>>(memory)) != Some(current) {
+        ui.data_mut(|d| d.insert_temp(memory, current));
+        if let Some(row) = misses.iter().position(|m| Some(m.object) == current) {
+            let above = ((rect.height() - 16.0) / ROW * 0.5).floor();
+            area = area.vertical_scroll_offset((row as f32 - above).max(0.0) * ROW);
         }
-        chips.push((*cause, vec2(x, y), size, number, label));
-        x += size.x + 5.0;
     }
-    let height = if chips.is_empty() { 60.0 } else { 34.0 + y + 24.0 + 12.0 };
-    let rect = Rect::from_min_size(at, vec2(PANEL_WIDTH, height));
-    glass(ui.painter(), rect);
-    heading(ui.painter(), pos2(rect.left() + PAD, rect.top() + 17.0), "MISS CAUSES");
-    if chips.is_empty() {
-        let at = pos2(rect.left() + PAD, rect.top() + 40.0);
-        ui.painter().text(at, Align2::LEFT_CENTER, "No misses", regular(13.0), SECONDARY);
+    area.show_rows(&mut child, ROW, misses.len(), |ui, range| {
+        for miss in &misses[range] {
+            let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+            let is_current = current == Some(miss.object);
+            let quiet = if is_current { Color32::WHITE } else { MUTED };
+            if is_current {
+                ui.painter().rect_filled(row, 0, colour(MISS));
+            } else {
+                hover_square(ui, row, &response);
+            }
+            let painter = ui.painter();
+            let (left, y) = (row.left() + PAD, row.center().y);
+            let moment = session.moment(miss);
+            painter.text(pos2(left, y), Align2::LEFT_CENTER, clock(moment), regular(14.0), quiet);
+            let ink = if is_current { Color32::WHITE } else { TEXT };
+            painter.text(pos2(left + 48.0, y), Align2::LEFT_CENTER, miss.cause.label(), medium(14.0), ink);
+            let figure = miss.figure(&session.map, &session.sim);
+            painter.text(pos2(rect.right() - PAD, y), Align2::RIGHT_CENTER, figure, regular(14.0), quiet);
+            if response.clicked() {
+                viewer.stop_at(moment);
+            }
+        }
+    });
+}
+
+/// Minutes and seconds.
+pub fn clock(time: f64) -> String {
+    let seconds = (time.max(0.0) / 1000.0) as u64;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn figures(viewer: &Viewer) -> Vec<(&'static str, String)> {
+    let session = &viewer.session;
+    let time = viewer.clock.now();
+    let now = session.timeline.at(time);
+    let d = session.map.difficulty;
+    let mean = now.mean_error().map_or("–".into(), |v| {
+        let sign = if v < -0.05 { "−" } else { "+" };
+        format!("{sign}{:.1} ms", v.abs())
+    });
+    let keys = |left: bool| viewer.keys.iter().filter(|k| k.left == left).map(|k| k.count(time)).sum::<usize>();
+    vec![
+        ("Mean offset", mean),
+        ("Slider breaks", now.slider_breaks.to_string()),
+        ("Missed ticks / ends", format!("{} / {}", now.ticks_missed, now.tails_missed)),
+        ("OD / AR / CS", format!("{} / {} / {}", short(d.od), short(d.ar), short(d.cs))),
+        ("Note lock", if session.rules.classic_note_lock { "stable".into() } else { "lazer".into() }),
+        ("Keys K1 / K2", format!("{} / {}", keys(true), keys(false))),
+        ("Replay vs simulation", difference(session)),
+    ]
+}
+
+/// How the results stored in the replay compare to those of the simulation.
+fn difference(session: &Session) -> String {
+    let last = session.timeline.last();
+    let stored = ["great", "ok", "meh", "miss"].map(|name| session.replay.count(name));
+    let simulated = [last.great, last.ok, last.meh, last.miss].map(|n| n as i64);
+    let changed: i64 = stored.iter().zip(simulated).map(|(a, b)| (a - b).abs()).sum();
+    match (changed, simulated[3] - stored[3]) {
+        (0, _) => "identical".into(),
+        (_, misses) if misses != 0 => format!("{} miss", signed(misses as f64)),
+        (n, _) => match (n + 1) / 2 {
+            1 => "1 note differs".into(),
+            n => format!("{n} notes differ"),
+        },
     }
-    for (cause, offset, size, number, label) in chips {
-        let chip = Rect::from_min_size(rect.min + vec2(PAD, 34.0) + offset, size);
-        let response = ui.interact(chip, ui.scope_id().with(("cause", cause)), Sense::click());
-        let tint = cause_colour(cause);
-        let strength = if response.hovered() { 0.30 } else { 0.14 };
-        let stroke = Stroke::new(1.0, faded(tint, 0.45));
-        ui.painter().rect(chip, 12, faded(tint, strength), stroke, StrokeKind::Inside);
-        let start = pos2(chip.left() + 9.0, chip.center().y - number.size().y * 0.5);
-        let next = start + vec2(number.size().x + 5.0, 0.0);
-        ui.painter().galley(start, number, tint);
-        ui.painter().galley(next, label, TEXT);
+}
+
+fn notes(session: &Session) -> Vec<String> {
+    let mut notes = Vec::new();
+    if session.is_unfinished() {
+        notes.push("The replay ends before the beatmap".to_owned());
+    }
+    let unsupported = session.replay.mods.unsupported();
+    if !unsupported.is_empty() {
+        notes.push(format!("{} is not simulated, so results differ", unsupported.join(", ")));
+    }
+    notes
+}
+
+/// Chooses which client's rules judge the replay.
+fn rules(ui: &mut Ui, right: Pos2, viewer: &mut Viewer) {
+    let original = Ruleset::of(&viewer.session.replay);
+    let mut x = right.x;
+    for ruleset in [Ruleset::Lazer, Ruleset::Stable] {
+        let on = viewer.session.ruleset == ruleset;
+        let text = ui.painter().layout_no_wrap(ruleset.name().into(), brand(ruleset, 14.0), Color32::PLACEHOLDER);
+        let place = Align2::RIGHT_CENTER.anchor_size(pos2(x, right.y), text.size());
+        let response = ui.interact(place.expand(4.0), ui.scope_id().with(ruleset.name()), Sense::click());
+        let ink = if on || response.hovered() { TEXT } else { MUTED };
+        ui.painter().galley_with_override_text_color(place.min, text, ink);
+        if on {
+            ui.painter().hline(place.x_range(), place.bottom() + 1.0, Stroke::new(2.0, TEXT));
+        }
         if response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        if response.on_hover_text(format!("{}. Click to see the next one.", cause.explanation())).clicked() {
-            viewer.jump_to_cause(cause);
+        let tip = if ruleset == original {
+            format!("Judge with the rules of osu!{}, where it was played (R)", ruleset.name())
+        } else {
+            format!("Judge the same input with the rules of osu!{} (R)", ruleset.name())
+        };
+        if response.on_hover_text(tip).clicked() {
+            viewer.set_ruleset(ruleset);
         }
+        x = place.left() - 14.0;
     }
-    height
 }
 
-fn cause_colour(cause: Cause) -> Color32 {
-    if cause.is_aim() { Color32::from_rgb(255, 110, 118) } else { Color32::from_rgb(255, 183, 77) }
-}
-
-/// Details of the miss on screen.
-pub fn miss_details(ui: &Ui, at: Pos2, session: &Session, miss: &Miss) -> f32 {
-    let painter = ui.painter();
-    let height = 112.0;
-    let rect = Rect::from_min_size(at, vec2(PANEL_WIDTH, height));
-    glass(painter, rect);
-    let bar = Rect::from_min_size(rect.min + vec2(0.0, 12.0), vec2(3.0, height - 24.0));
-    painter.rect_filled(bar, 1, cause_colour(miss.cause));
-    let left = rect.left() + PAD;
-    let right = rect.right() - PAD;
-    let mut y = rect.top() + 20.0;
-    painter.text(pos2(left, y), Align2::LEFT_CENTER, miss.cause.label(), medium(16.0), cause_colour(miss.cause));
-    y += 21.0;
-    let text = elided(painter, miss.cause.explanation(), regular(11.5), SECONDARY, right - left);
-    painter.galley(pos2(left, y - text.size().y * 0.5), text, SECONDARY);
-
-    let along = if miss.aim.along >= 0.0 { "over" } else { "under" };
-    let across = if miss.aim.across >= 0.0 { "right" } else { "left" };
-    let aim = format!("{:.0}% {along}, {:.0}% {across}", miss.aim.along.abs() * 100.0, miss.aim.across.abs() * 100.0);
-    let tap = miss.press.map_or("none".into(), |p| {
-        let error = session.sim.presses[p].time - session.map.objects[miss.object].time;
-        format!("{} ms", signed(error / session.rules.rate))
-    });
-    y += 6.0;
-    for (name, value) in [("Cursor", aim), ("Tap", tap)] {
-        y += 20.0;
-        painter.text(pos2(left, y), Align2::LEFT_CENTER, name, regular(12.0), DISABLED);
-        painter.text(pos2(right, y), Align2::RIGHT_CENTER, value, medium(12.0), TEXT);
+/// Text that can be read over anything.
+fn outlined(painter: &Painter, at: Pos2, align: Align2, text: &str, font: FontId, tint: Color32, opacity: f32) {
+    let dark = faded(Color32::from_rgb(11, 12, 16), opacity);
+    let text = painter.layout_no_wrap(text.into(), font, Color32::PLACEHOLDER);
+    let place = align.anchor_size(at, text.size()).min;
+    for i in 0..12 {
+        let angle = i as f32 / 12.0 * std::f32::consts::TAU;
+        let offset = vec2(angle.cos(), angle.sin()) * 2.2;
+        painter.galley_with_override_text_color(place + offset, text.clone(), dark);
     }
-    height
+    painter.galley_with_override_text_color(place, text, faded(tint, opacity));
 }
 
-/// The name of the miss next to the cursor.
-/// It goes to the side that is further from the note.
-pub fn miss_label(painter: &Painter, at: Pos2, note: Pos2, bounds: Rect, miss: &Miss, opacity: f32) {
-    let text = painter.layout_no_wrap(miss.cause.label().into(), medium(15.0), faded(TEXT, opacity));
-    let size = text.size() + vec2(20.0, 10.0);
-    let right = Rect::from_min_size(at + vec2(18.0, -size.y * 0.5), size);
-    let left = Rect::from_min_size(at - vec2(18.0 + size.x, size.y * 0.5), size);
-    let wants_left = at.x < note.x - 4.0;
-    let rect = if (wants_left && left.left() > bounds.left()) || right.right() > bounds.right() { left } else { right };
-    let tint = colour(MISS);
-    let fill = Color32::from_rgb(58, 18, 22).gamma_multiply(0.92 * opacity);
-    painter.rect(rect, 6, fill, Stroke::new(1.0, faded(tint, 0.8 * opacity)), StrokeKind::Inside);
-    painter.galley(rect.center() - text.size() * 0.5, text, TEXT);
+/// Where things of the playfield are on the screen.
+pub struct Places {
+    pub cursor: Pos2,
+    pub note: Pos2,
+    /// The note that blocked it, if that was the problem.
+    pub pending: Option<Pos2>,
+    /// Radius of the notes.
+    pub radius: f32,
+}
+
+/// The name of the miss and its numbers, next to what went wrong.
+pub fn miss_label(painter: &Painter, places: &Places, bounds: Rect, session: &Session, miss: &Miss, opacity: f32) {
+    let k = (places.radius / 54.7).clamp(0.75, 1.3);
+    let (name, sentence) = (miss.cause.label(), miss.sentence(&session.map, &session.sim, &session.rules));
+    let width = |text: &str, font: FontId| painter.layout_no_wrap(text.into(), font, TEXT).size().x;
+    let width = width(name, bold(24.0 * k)).max(width(&sentence, regular(14.0)));
+    // Aim is explained at the cursor, and tapping at the note.
+    let (from, gap) = if miss.cause.is_aim() { (places.cursor, 28.0 * k) } else { (places.note, places.radius + 14.0) };
+    let fits_right = from.x + gap + width < bounds.right();
+    let fits_left = from.x - gap - width > bounds.left();
+    let blocked = places.pending.is_some_and(|p| p.x > places.note.x);
+    let came_short = miss.cause.is_aim() && places.cursor.x < places.note.x;
+    let goes_left = ((blocked || came_short) && fits_left) || !fits_right;
+    let (x, align) = if goes_left { (from.x - gap, Align2::RIGHT_CENTER) } else { (from.x + gap, Align2::LEFT_CENTER) };
+    outlined(painter, pos2(x, from.y - 7.0 * k), align, name, bold(24.0 * k), colour(MISS), opacity);
+    outlined(painter, pos2(x, from.y + 14.0 * k), align, &sentence, regular(14.0), TEXT, opacity);
+    if let Some(pending) = places.pending {
+        let middle = pending + (places.note - pending) * 0.5;
+        outlined(painter, middle, Align2::CENTER_CENTER, icon::LOCK, icons(34.0 * k), Color32::WHITE, opacity);
+    }
 }
 
 /// Which keys were held around this moment, with the notes they were meant for.
-pub fn keys_overlay(ui: &mut Ui, rect: Rect, viewer: &mut Viewer) -> Response {
+pub fn lanes(ui: &mut Ui, rect: Rect, viewer: &mut Viewer) -> Response {
     let session = viewer.session.clone();
     let time = viewer.clock.now();
     let rate = session.rules.rate;
-    glass(ui.painter(), rect);
     let response = ui.interact(rect, ui.scope_id().with("keys"), Sense::click_and_drag());
+    ui.painter().rect_filled(rect, 0, Color32::from_rgba_unmultiplied(13, 15, 20, 209));
+    ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, Color32::from_white_alpha(18)));
+    let half = rect.height() * 0.5;
+    let y_of = |side: Side| rect.top() + half * if side == Side::Left { 0.5 } else { 1.5 };
+    for (name, side) in [("K1", Side::Left), ("K2", Side::Right)] {
+        let at = pos2(rect.left() + 14.0, y_of(side));
+        ui.painter().text(at, Align2::LEFT_CENTER, name, bold(12.0), side_colour(side));
+    }
 
-    let lanes = Rect::from_min_max(
-        pos2(rect.left() + 34.0, rect.top() + 20.0),
-        pos2(rect.right() - 10.0, rect.bottom() - 16.0),
-    );
-    let painter = ui.painter().with_clip_rect(Rect::from_x_y_ranges(lanes.x_range(), rect.y_range()));
+    let names = pos2(rect.left() + 36.0, rect.top());
+    let painter = ui.painter().with_clip_rect(Rect::from_min_max(names, rect.max));
     let span = viewer.key_window * rate;
-    let x_of = |t: f64| lanes.center().x + ((t - time) / span) as f32 * lanes.width() * 0.5;
-    let half = lanes.height() * 0.5;
-
-    // Ruler, in real milliseconds.
-    let step =
-        [10.0, 20.0, 50.0, 100.0, 200.0, 500.0].into_iter().find(|s| viewer.key_window / s <= 8.0).unwrap_or(500.0);
-    let marks = (viewer.key_window / step) as i32;
-    for m in -marks..=marks {
-        let x = x_of(time + m as f64 * step * rate);
-        let strong = m == 0;
-        let tint = Color32::from_white_alpha(if strong { 0 } else { 16 });
-        painter.vline(x, lanes.y_range(), Stroke::new(1.0, tint));
-        if m != 0 && m % 2 == 0 {
-            let label = signed(m as f64 * step);
-            painter.text(pos2(x, rect.bottom() - 8.0), Align2::CENTER_CENTER, label, regular(9.0), DISABLED);
-        }
-    }
-    for (i, (name, tint)) in [("K1", LEFT), ("K2", RIGHT)].into_iter().enumerate() {
-        let y = lanes.top() + half * (i as f32 + 0.5);
-        ui.painter().text(pos2(rect.left() + 18.0, y), Align2::CENTER_CENTER, name, medium(12.0), colour(tint));
-        let lane = Rect::from_center_size(pos2(lanes.center().x, y), vec2(lanes.width(), half - 5.0));
-        painter.rect_filled(lane, 3, Color32::from_white_alpha(8));
-    }
+    let center = rect.center().x;
+    let x_of = |t: f64| center + ((t - time) / span) as f32 * rect.width() * 0.5;
+    let bar = |from: f64, to: f64, side: Side| {
+        let (left, y) = (x_of(from), y_of(side));
+        Rect::from_x_y_ranges(left..=x_of(to).max(left + 2.0), y - 11.5..=y + 11.5)
+    };
 
     let presses = &session.sim.presses;
     let last = presses.partition_point(|p| p.time < time + span);
     // Few presses overlap, so looking a little further back catches the long ones.
     let first = presses[..last].partition_point(|p| p.time < time - span).saturating_sub(8);
     for press in presses[first..last].iter().filter(|p| p.release > time - span) {
-        let (row, tint) = if press.side == Side::Left { (0.5, colour(LEFT)) } else { (1.5, colour(RIGHT)) };
-        let y = lanes.top() + half * row;
-        let bar = Rect::from_x_y_ranges(
-            x_of(press.time)..=x_of(press.release).max(x_of(press.time) + 2.0),
-            y - half * 0.5 + 4.0..=y + half * 0.5 - 4.0,
-        );
-        let past = Rect::from_x_y_ranges(bar.left()..=bar.right().min(lanes.center().x), bar.y_range());
-        painter.rect_filled(bar, 3, faded(tint, 0.28));
+        let (bar, tint) = (bar(press.time, press.release, press.side), side_colour(press.side));
+        painter.rect_filled(bar, 0, faded(tint, 0.28));
+        let past = Rect::from_x_y_ranges(bar.left()..=bar.right().min(center), bar.y_range());
         if past.is_positive() {
-            painter.rect_filled(past, 3, faded(tint, 0.85));
+            painter.rect_filled(past, 0, tint);
         }
     }
 
+    let current = session.miss_at(time);
+    let pending = current.and_then(|m| if let Detail::Pending(n) = m.detail { Some(n) } else { None });
     let objects = &session.map.objects;
     let from = objects.partition_point(|o| o.time < time - span * 1.1);
-    let misses = &session.analysis.misses;
     for (i, object) in objects.iter().enumerate().skip(from).take_while(|(_, o)| o.time < time + span * 1.1) {
         if object.is_spinner() {
             continue;
         }
         let x = x_of(object.time);
-        let judged = session.fates[i].head;
-        let miss = misses.iter().find(|m| m.object == i);
+        if pending == Some(i) {
+            let line = [pos2(x, rect.top()), pos2(x, rect.bottom())];
+            painter.extend(Shape::dashed_line(&line, Stroke::new(2.0, Color32::WHITE), 5.0, 4.0));
+            continue;
+        }
+        let judgement = session.sim.judgements.iter().find(|j| j.object == i && j.offset.is_some());
         let point = session.analysis.aim.iter().find(|p| p.object == i);
-        let tint = point.map_or(TEXT, |p| match p.outcome {
-            Outcome::TickHit => colour(GREAT),
-            other => colour(outcome_colour(other)),
-        });
-        painter.vline(x, lanes.top() - 3.0..=lanes.bottom() + 1.0, Stroke::new(1.5, faded(tint, 0.9)));
-        let top = pos2(x, lanes.top() - 10.0);
-        if miss.is_some() {
-            cross(&painter, top, 4.0, Stroke::new(2.2, colour(MISS)));
-        } else if let (Some((at, true)), true) = (judged, viewer.key_window <= 700.0) {
-            let error = signed((at - object.time) / rate);
-            painter.text(top, Align2::CENTER_CENTER, error, medium(10.0), tint);
+        let tint = point.map_or(TEXT, |p| colour(outcome_colour(p.outcome)));
+        let is_past = object.time <= time || current.is_some_and(|m| m.object == i);
+        let tint = faded(tint, if is_past { 1.0 } else { 0.28 });
+        painter.vline(x, rect.y_range(), Stroke::new(2.0, tint));
+        if let Some(j) = judgement.filter(|j| is_past && j.outcome.is_hit())
+            && !matches!(point.map(|p| colour(outcome_colour(p.outcome))), Some(c) if c == colour(GREAT))
+        {
+            // In the lane that the tap left free.
+            let side = j.press.map_or(Side::Right, |p| presses[p].side);
+            let free = if side == Side::Left { Side::Right } else { Side::Left };
+            let error = signed(j.offset.unwrap_or_default() / rate);
+            painter.text(pos2(x + 6.0, y_of(free)), Align2::LEFT_CENTER, error, bold(12.0), Color32::WHITE);
         }
     }
 
-    let center = lanes.center().x;
-    painter.vline(center, rect.top() + 5.0..=lanes.bottom() + 3.0, Stroke::new(2.0, TEXT));
-    painter.add(Shape::convex_polygon(
-        vec![
-            pos2(center - 5.0, rect.top() + 2.0),
-            pos2(center + 5.0, rect.top() + 2.0),
-            pos2(center, rect.top() + 8.0),
-        ],
-        TEXT,
-        Stroke::NONE,
-    ));
+    for miss in session.analysis.misses.iter().filter(|m| !m.cause.is_aim()) {
+        let moment = session.moment(miss);
+        if moment > time + 0.5 || moment < time - span * 1.5 {
+            continue;
+        }
+        let pressed = if let Detail::Held(p) = miss.detail { Some(p) } else { miss.press };
+        let red = colour(MISS);
+        if let Some(press) = pressed.map(|p| &presses[p]) {
+            let bar = bar(press.time, press.release, press.side);
+            painter.rect_filled(bar, 0, side_colour(press.side));
+            painter.rect_stroke(bar, 0, Stroke::new(3.0, red), StrokeKind::Middle);
+            // On the visible part of the press.
+            let x = bar.left().max(names.x) * 0.5 + bar.right().min(rect.right()) * 0.5;
+            let mark = pos2(x, bar.center().y);
+            cross(&painter, mark, 6.0, Stroke::new(5.0, Color32::from_rgb(20, 6, 10)));
+        } else if miss.cause == Cause::NoTap {
+            // The other key was the likely one.
+            let before = presses.partition_point(|p| p.time < moment);
+            let side = match before.checked_sub(1).map(|p| presses[p].side) {
+                Some(Side::Left) => Side::Right,
+                _ => Side::Left,
+            };
+            let left = x_of(moment) + 3.0;
+            let hole = Rect::from_x_y_ranges(left..=left + 36.0, y_of(side) - 10.5..=y_of(side) + 10.5);
+            let corners = [hole.left_top(), hole.right_top(), hole.right_bottom(), hole.left_bottom(), hole.left_top()];
+            painter.extend(Shape::dashed_line(&corners, Stroke::new(2.0, red), 4.0, 4.0));
+            cross(&painter, hole.center(), 6.0, Stroke::new(5.0, red));
+        }
+    }
+    painter.vline(center, rect.y_range(), Stroke::new(2.0, Color32::WHITE));
 
     if response.dragged() {
         let moved = response.drag_delta().x as f64;
         viewer.clock.pause();
-        viewer.nudge(-moved / (lanes.width() as f64 * 0.5) * span);
+        viewer.nudge(-moved / (rect.width() as f64 * 0.5) * span);
     }
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
@@ -421,64 +511,44 @@ pub fn keys_overlay(ui: &mut Ui, rect: Rect, viewer: &mut Viewer) -> Response {
     response
 }
 
+fn side_colour(side: Side) -> Color32 {
+    colour(if side == Side::Left { LEFT } else { RIGHT })
+}
+
 /// Timing of the latest hits against the hit windows.
 pub fn hit_error(ui: &Ui, center: Pos2, viewer: &Viewer) {
-    const WIDTH: f32 = 300.0;
-    const RECENT: usize = 40;
+    const WIDTH: f32 = 320.0;
+    const RECENT: usize = 34;
     let session = &viewer.session;
     let time = viewer.clock.now();
     let painter = ui.painter();
     let windows = session.rules.windows;
     let x_of = |offset: f64| center.x + (offset / windows.meh).clamp(-1.0, 1.0) as f32 * WIDTH * 0.5;
     for (window, tint) in [(windows.meh, MEH), (windows.ok, OK), (windows.great, GREAT)] {
-        let bar = Rect::from_x_y_ranges(x_of(-window)..=x_of(window), center.y - 3.0..=center.y + 3.0);
-        painter.rect_filled(bar, 3, colour(tint));
+        let bar = Rect::from_x_y_ranges(x_of(-window)..=x_of(window), center.y - 2.0..=center.y + 2.0);
+        painter.rect_filled(bar, 0, colour(tint));
     }
     let judged = &session.sim.judgements;
     let end = judged.partition_point(|j| j.time <= time);
     let recent = judged[..end].iter().rev().filter(|j| j.outcome.is_hit()).filter_map(|j| j.offset).take(RECENT);
     for (n, offset) in recent.enumerate() {
-        let strength = (1.0 - n as f32 / RECENT as f32).powf(1.5);
-        let x = x_of(offset);
-        let reach = 11.0;
-        let tint = Color32::from_rgb(214, 240, 255);
-        painter.vline(x, center.y - reach..=center.y + reach, Stroke::new(2.0, faded(tint, 0.15 + 0.75 * strength)));
+        let strength = 1.0 - n as f32 / RECENT as f32;
+        let tint = match offset.abs() {
+            o if o <= windows.great => Color32::WHITE,
+            o if o <= windows.ok => colour(OK),
+            _ => colour(MEH),
+        };
+        let stroke = Stroke::new(2.0, faded(tint, 0.2 + 0.7 * strength));
+        painter.vline(x_of(offset), center.y - 12.0..=center.y + 12.0, stroke);
     }
-    painter.vline(center.x, center.y - 13.0..=center.y + 13.0, Stroke::new(1.5, TEXT));
     if let Some(mean) = session.timeline.at(time).mean_error() {
         let x = ui.ctx().animate_value_with_time(ui.scope_id().with("mean"), x_of(mean * session.rules.rate), 0.15);
-        let y = center.y - 16.0;
-        let arrow = vec![pos2(x - 5.0, y - 6.0), pos2(x + 5.0, y - 6.0), pos2(x, y)];
-        painter.add(Shape::convex_polygon(arrow, TEXT, Stroke::NONE));
+        let y = center.y - 15.0;
+        let arrow = vec![pos2(x - 6.0, y - 8.0), pos2(x + 6.0, y - 8.0), pos2(x, y)];
+        painter.add(Shape::convex_polygon(arrow, Color32::WHITE, Stroke::NONE));
     }
-    let edge = WIDTH * 0.5 + 12.0;
-    painter.text(pos2(center.x - edge, center.y), Align2::RIGHT_CENTER, "early", regular(11.0), DISABLED);
-    painter.text(pos2(center.x + edge, center.y), Align2::LEFT_CENTER, "late", regular(11.0), DISABLED);
-}
-
-/// Boxes that light up with each key, with how many times it was pressed. `corner` is bottom right.
-pub fn key_counters(ui: &Ui, corner: Pos2, viewer: &Viewer) {
-    const SIZE: f32 = 46.0;
-    let time = viewer.clock.now();
-    let replay = &viewer.session.replay;
-    let buttons = replay.frame_at(time).map(|i| replay.frames[i].buttons).unwrap_or_default();
-    let painter = ui.painter();
-    for (i, key) in viewer.keys.iter().rev().enumerate() {
-        let min = corner - vec2((i + 1) as f32 * SIZE + i as f32 * 6.0, SIZE);
-        let held = ui.ctx().animate_bool_with_time(ui.scope_id().with(("key", i)), key.is_held(buttons), 0.06);
-        let rect = Rect::from_min_size(min, vec2(SIZE, SIZE)).shrink(held * 1.5);
-        let tint = colour(if key.left { LEFT } else { RIGHT });
-        glass(painter, rect);
-        painter.rect(
-            rect,
-            RADIUS,
-            faded(tint, held * 0.75),
-            Stroke::new(1.5, faded(tint, 0.35 + held * 0.65)),
-            StrokeKind::Inside,
-        );
-        let ink = tint.lerp_to_gamma(Color32::from_rgb(20, 20, 20), held);
-        painter.text(rect.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, key.name, medium(13.0), ink);
-        let ink = TEXT.lerp_to_gamma(Color32::from_rgb(20, 20, 20), held);
-        painter.text(rect.center() + vec2(0.0, 9.0), Align2::CENTER_CENTER, key.count(time), medium(12.0), ink);
-    }
+    let edge = WIDTH * 0.5 + 10.0;
+    let quiet = faded(TEXT, 0.7);
+    painter.text(pos2(center.x - edge, center.y), Align2::RIGHT_CENTER, "early", regular(13.0), quiet);
+    painter.text(pos2(center.x + edge, center.y), Align2::LEFT_CENTER, "late", regular(13.0), quiet);
 }

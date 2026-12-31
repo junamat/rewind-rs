@@ -4,26 +4,19 @@ use crate::audio::Output;
 use crate::clock::Clock;
 use crate::render::shapes::Picture;
 use crate::session::{EventKind, Session};
-use rewind_core::analysis::Cause;
 use rewind_core::replay::Buttons;
 use rewind_core::sim::Ruleset;
 use std::sync::Arc;
 
 /// One of the keys that the player used, for the counters.
 pub struct Key {
-    pub name: &'static str,
     pub left: bool,
-    mask: u8,
     presses: Vec<f64>,
 }
 
 impl Key {
     pub fn count(&self, time: f64) -> usize {
         self.presses.partition_point(|&t| t <= time)
-    }
-
-    pub fn is_held(&self, buttons: Buttons) -> bool {
-        is_held(buttons, self.mask)
     }
 }
 
@@ -66,7 +59,7 @@ impl Viewer {
             audio: None,
             picture: None,
             start,
-            key_window: 500.0,
+            key_window: 590.0,
         }
     }
 
@@ -100,20 +93,12 @@ impl Viewer {
     }
 
     /// Pauses at the next or previous event of the kinds shown on the timeline.
+    /// There are too many 100s to stop at each one, unless nothing else is shown.
     pub fn jump(&self, direction: i32, shown: &[bool; 4]) {
-        let times = self.session.events.iter().filter(|e| shown[e.kind as usize]).map(|e| e.time);
+        let all = !shown[..3].contains(&true);
+        let stops = |kind: EventKind| shown[kind as usize] && (all || kind != EventKind::Ok);
+        let times = self.session.events.iter().filter(|e| stops(e.kind)).map(|e| e.time);
         self.jump_among(times, direction);
-    }
-
-    /// Pauses at the next miss with a cause, starting over after the last one.
-    pub fn jump_to_cause(&self, cause: Cause) {
-        let session = &self.session;
-        let times = || session.analysis.misses.iter().filter(|m| m.cause == cause).map(|m| session.moment(m));
-        if !self.jump_among(times(), 1)
-            && let Some(first) = times().reduce(f64::min)
-        {
-            self.stop_at(first);
-        }
     }
 
     /// Pauses at the last miss, usually the reason why a play was failed.
@@ -124,7 +109,7 @@ impl Viewer {
         }
     }
 
-    fn jump_among(&self, times: impl Iterator<Item = f64>, direction: i32) -> bool {
+    fn jump_among(&self, times: impl Iterator<Item = f64>, direction: i32) {
         let now = self.clock.now();
         let target = if direction > 0 {
             times.filter(|t| *t > now + 1.0).reduce(f64::min)
@@ -134,7 +119,6 @@ impl Viewer {
         if let Some(time) = target {
             self.stop_at(time);
         }
-        target.is_some()
     }
 
     pub fn stop_at(&self, time: f64) {
@@ -148,11 +132,9 @@ pub fn count_events(session: &Session) -> [usize; 4] {
 }
 
 fn keys(session: &Session) -> Vec<Key> {
-    let all =
-        [("K1", true, Buttons::K1), ("K2", false, Buttons::K2), ("M1", true, Buttons::M1), ("M2", false, Buttons::M2)];
-    let mut keys: Vec<Key> = all
-        .into_iter()
-        .map(|(name, left, mask)| {
+    let all = [(true, Buttons::K1), (false, Buttons::K2), (true, Buttons::M1), (false, Buttons::M2)];
+    all.into_iter()
+        .map(|(left, mask)| {
             let mut held = false;
             let mut presses = Vec::new();
             for frame in &session.replay.frames {
@@ -162,15 +144,8 @@ fn keys(session: &Session) -> Vec<Key> {
                 }
                 held = now;
             }
-            Key { name, left, mask, presses }
+            Key { left, presses }
         })
         .filter(|k| !k.presses.is_empty())
-        .collect();
-    // osu!lazer only stores two actions and not which device they came from.
-    if session.replay.is_lazer() {
-        for key in &mut keys {
-            key.name = if key.left { "K1" } else { "K2" };
-        }
-    }
-    keys
+        .collect()
 }
