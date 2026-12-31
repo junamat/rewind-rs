@@ -10,6 +10,7 @@ use crate::render::playfield::{GREAT, MEH, MISS, OK};
 use crate::render::shapes::Picture;
 use crate::session::Session;
 use crate::settings::Settings;
+use egui::text::{CCursor, CCursorRange};
 use egui::{
     Align, Align2, Color32, CursorIcon, FontId, Key, Layout, Modifiers, Rect, Sense, Stroke, TextureHandle, Ui,
     UiBuilder, pos2, vec2,
@@ -119,7 +120,7 @@ impl Home {
             lines: Vec::new(),
             tops: vec![0.0],
             selected: 0,
-            focus_search: true,
+            focus_search: false,
             scroll_to_selected: false,
             scroll_to_top: false,
             scroll: 0.0,
@@ -250,6 +251,11 @@ impl Home {
 
     /// Where to click, in a window of 900 points, to see the tries of a map.
     #[cfg(test)]
+    pub fn searched(&self) -> &str {
+        &self.filter.search
+    }
+
+    #[cfg(test)]
     pub fn filter_everything(&mut self, on: bool) {
         (self.filter.with_misses, self.filter.today) = (on, on);
         self.arrange();
@@ -313,7 +319,11 @@ impl Home {
             let handle = image.map(|i| ui.ctx().load_texture("thumbnail", i, Default::default()));
             self.textures.insert(path, Texture { handle, last_used: self.frame });
         }
-        let mut action = if cover == Cover::Nothing { self.keyboard(ui) } else { None };
+        let mut action = None;
+        if cover == Cover::Nothing {
+            action = self.keyboard(ui);
+            self.focus_search |= is_typing(ui.ctx());
+        }
         // Narrow windows open plays directly, without showing their details first.
         let side = match rect.width() {
             w if w >= 1240.0 => 440.0,
@@ -399,16 +409,23 @@ impl Home {
         );
         let hint = if inner.width() < 290.0 { "Search" } else { "Search a title, difficulty or +mods" };
         let hint = egui::RichText::new(hint).font(regular(17.0)).color(SECONDARY);
+        let id = ui.scope_id().with("search");
+        if std::mem::take(&mut self.focus_search) && !ui.memory(|m| m.has_focus(id)) {
+            // Before the field, which then reads what is being typed in this same frame.
+            let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+            let end = CCursor::new(self.filter.search.chars().count());
+            state.cursor.set_char_range(Some(CCursorRange::one(end)));
+            state.store(ui.ctx(), id);
+            ui.memory_mut(|m| m.request_focus(id));
+        }
         let edit = egui::TextEdit::singleline(&mut self.filter.search)
+            .id(id)
             .font(regular(17.0))
             .hint_text(hint)
             .margin(egui::Margin::ZERO)
             .align(Align2::LEFT_CENTER)
             .frame(egui::Frame::NONE);
-        let response = ui.put(inner, edit);
-        if std::mem::take(&mut self.focus_search) {
-            response.request_focus();
-        }
+        ui.put(inner, edit);
     }
 
     fn menu(&mut self, ui: &mut Ui, rect: Rect) -> Option<Action> {
@@ -804,6 +821,28 @@ enum Click {
     Select,
     Open,
     Tries,
+}
+
+/// Whether some text arrives that no field is waiting for.
+fn is_typing(ctx: &egui::Context) -> bool {
+    if ctx.text_edit_focused() || egui::Popup::is_any_open(ctx) {
+        return false;
+    }
+    // With a button chosen with the Tab key, the space bar presses it.
+    let on_button = ctx.egui_wants_keyboard_input();
+    ctx.input(|i| {
+        let mut is_held = false;
+        !i.modifiers.alt
+            && i.events.iter().any(|event| match event {
+                // A key that was already down before coming here was not meant for the search.
+                egui::Event::Key { pressed: true, repeat, .. } => {
+                    is_held = *repeat;
+                    false
+                }
+                egui::Event::Text(text) => !is_held && !(on_button && text == " "),
+                _ => false,
+            })
+    })
 }
 
 /// A part of the bar at the top. The current one of a set has a line below.

@@ -969,6 +969,76 @@ mod tests {
                 harness.step();
             }
         };
+        // What is typed goes to the search, from the first letter.
+        let send = |harness: &mut Harness<App>, key: Key, text: &str, modifiers: egui::Modifiers| {
+            // In the same frame, as they come from a real keyboard.
+            harness.input_mut().events.extend([
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers },
+                egui::Event::Text(text.into()),
+            ]);
+            harness.step();
+            harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+            harness.step();
+        };
+        let release = |harness: &mut Harness<App>, key: Key| {
+            let modifiers = egui::Modifiers::NONE;
+            harness.event(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers });
+            harness.step();
+        };
+        let none = egui::Modifiers::NONE;
+        let searched = |harness: &Harness<App>| harness.state().home.searched().to_owned();
+        harness.state_mut().page = Page::Analyzer;
+        harness.step();
+        harness.state_mut().go_home();
+        harness.step();
+        assert!(!harness.ctx.egui_wants_keyboard_input(), "nothing has the focus at first");
+        for (key, text) in [(Key::A, "ñ"), (Key::Space, " "), (Key::Plus, "+"), (Key::Num1, "1")] {
+            send(&mut harness, key, text, none);
+            release(&mut harness, key);
+        }
+        assert_eq!(searched(&harness), "ñ +1");
+        // Goes on at the end, wherever the cursor was.
+        harness.key_press(Key::Home);
+        harness.step();
+        press(&mut harness, pos2(300.0, 700.0));
+        assert!(!harness.ctx.egui_wants_keyboard_input());
+        send(&mut harness, Key::B, "b", none);
+        release(&mut harness, Key::B);
+        harness.key_press(Key::Backspace);
+        harness.step();
+        send(&mut harness, Key::C, "c", none);
+        release(&mut harness, Key::C);
+        assert_eq!(searched(&harness), "ñ +1c");
+        harness.key_press(Key::Escape);
+        harness.step();
+        assert_eq!(searched(&harness), "");
+        send(&mut harness, Key::B, "b", egui::Modifiers::ALT);
+        release(&mut harness, Key::B);
+        // Not while something else is open.
+        for (panel, help) in [(Some(Panel::Settings), false), (None, true)] {
+            (harness.state_mut().panel, harness.state_mut().shows_help) = (panel, help);
+            harness.step();
+            send(&mut harness, Key::B, "b", none);
+            release(&mut harness, Key::B);
+        }
+        harness.state_mut().shows_help = false;
+        harness.step();
+        press(&mut harness, pos2(1134.0, 30.0));
+        assert!(egui::Popup::is_any_open(&harness.ctx));
+        send(&mut harness, Key::B, "b", none);
+        release(&mut harness, Key::B);
+        harness.key_press(Key::Escape);
+        harness.step();
+        // Nor with a key that was already held in the analyzer.
+        harness.state_mut().page = Page::Analyzer;
+        harness.step();
+        send(&mut harness, Key::X, "x", none);
+        harness.state_mut().go_home();
+        send(&mut harness, Key::X, "x", none);
+        release(&mut harness, Key::X);
+        assert_eq!(searched(&harness), "");
+        assert!(!harness.ctx.egui_wants_keyboard_input());
         // The same button opens the settings in both screens.
         wheel(&mut harness, pos2(300.0, 500.0));
         let scrolled = harness.state().home.scrolled();

@@ -70,7 +70,7 @@ hl.bind("SUPER + R", hl.dsp.exec_cmd("rewind-rs --latest"))
 | `Esc` | Library (also at the top left), or clear its search |
 | `L` | Recent plays (also at the top left) |
 | `Page Up` / `Page Down` | Newer or older play |
-| `Ctrl+F` | Search in the library |
+| `Ctrl+F` | Search in the library, where you can also just start typing |
 | `Ctrl+O` | Open a replay |
 
 You can also drop an `.osr` on the window or pass it as an argument.
