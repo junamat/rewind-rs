@@ -25,8 +25,8 @@ jobs:
       matrix:
         include:
           # The oldest available Ubuntu, so that the program runs on more distributions.
-          - { name: linux, os: ubuntu-22.04, binary: rewind-rs }
-          - { name: windows, os: windows-latest, binary: rewind-rs.exe }
+          - { name: linux, os: ubuntu-22.04, file: rewind-rs-x86_64.AppImage }
+          - { name: windows, os: windows-latest, file: target/release/rewind-rs.exe }
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     steps:
@@ -36,21 +36,22 @@ jobs:
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - name: Install system libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config squashfs-tools
       - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --workspace --locked --release
       - name: Build
         run: cargo build --locked --release -p rewind-rs
-      - name: Package
-        shell: bash
+      - name: Create the AppImage
+        if: runner.os == 'Linux'
         run: |
-          mkdir package
-          cp target/release/${{ matrix.binary }} README.md LICENSE package/
+          packaging/appimage.sh target/release/rewind-rs ${{ matrix.file }}
+          APPIMAGE_EXTRACT_AND_RUN=1 ./${{ matrix.file }} --help
+      # The file itself, without a zip around it.
       - uses: actions/upload-artifact@v7
         with:
-          name: rewind-rs-${{ matrix.name }}
-          path: package
+          path: ${{ matrix.file }}
+          archive: false
           if-no-files-found: error
 
   lint:
@@ -71,12 +72,10 @@ jobs:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
-      - name: Create archives
-        run: |
-          chmod +x rewind-rs-linux/rewind-rs
-          tar -czf rewind-rs-linux.tar.gz rewind-rs-linux
-          zip -r rewind-rs-windows.zip rewind-rs-windows
+        with:
+          path: files
+          merge-multiple: true
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes rewind-rs-linux.tar.gz rewind-rs-windows.zip
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes files/rewind-rs-x86_64.AppImage files/rewind-rs.exe

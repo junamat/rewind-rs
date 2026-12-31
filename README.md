@@ -36,6 +36,9 @@ A replay analyzer for osu!standard that tells you **why** you missed. It is a re
 Get the latest build from the [releases](https://github.com/junamat/rewind-rs/releases), or from the
 artifacts of the last successful [build](https://github.com/junamat/rewind-rs/actions).
 
+On Linux it is an AppImage: make it executable with `chmod +x rewind-rs-x86_64.AppImage` and run it. On Windows
+it is a single `.exe`.
+
 It needs a graphics card with Vulkan, or DirectX 12 on Windows.
 
 ## In the background

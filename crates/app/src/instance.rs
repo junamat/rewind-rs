@@ -2,6 +2,7 @@
 
 use interprocess::local_socket::{ListenerOptions, Name, prelude::*};
 use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -90,10 +91,20 @@ pub fn listen(role: Role, handle: impl Fn(Message) + Send + 'static) -> io::Resu
     Ok(())
 }
 
+/// What to run to start another copy. An AppImage is only unpacked while it runs, so in that case
+/// it is the package. The variables may also come from another AppImage that started this program.
+fn program(exe: PathBuf, unpacked: Option<OsString>, package: Option<OsString>) -> PathBuf {
+    match (unpacked, package) {
+        (Some(unpacked), Some(package)) if exe.starts_with(&unpacked) => package.into(),
+        _ => exe,
+    }
+}
+
 /// Starts another copy that outlives this one.
 pub fn spawn(argument: Option<&str>) -> io::Result<()> {
     use std::process::{Command, Stdio};
-    let mut command = Command::new(std::env::current_exe()?);
+    let mut command =
+        Command::new(program(std::env::current_exe()?, std::env::var_os("APPDIR"), std::env::var_os("APPIMAGE")));
     command.args(argument).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     {
@@ -104,4 +115,21 @@ pub fn spawn(argument: Option<&str>) -> io::Result<()> {
     let mut child = command.spawn()?;
     std::thread::spawn(move || _ = child.wait());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn another_copy_of_an_appimage_starts_from_the_package() {
+        let program = |exe: &str, unpacked: &str| {
+            program(exe.into(), Some(unpacked.into()), Some("/home/a/rewind.AppImage".into()))
+        };
+        assert_eq!(
+            program("/tmp/.mount_a/usr/bin/rewind-rs", "/tmp/.mount_a"),
+            PathBuf::from("/home/a/rewind.AppImage")
+        );
+        assert_eq!(program("/usr/bin/rewind-rs", "/tmp/.mount_other"), PathBuf::from("/usr/bin/rewind-rs"));
+    }
 }

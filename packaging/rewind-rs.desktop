@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=rewind
+Comment=Find out why you missed in osu!
+Exec=rewind-rs %f
+Icon=rewind-rs
+Categories=Game;
+Terminal=false
