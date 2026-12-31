@@ -57,6 +57,8 @@ pub struct Beatmap {
     pub difficulty_name: String,
     pub audio_file: String,
     pub background_file: String,
+    /// Where the song starts in the menus of osu!, if the mapper chose it.
+    pub preview_time: Option<f64>,
     pub stack_leniency: f32,
     pub difficulty: Difficulty,
     pub timing: Vec<TimingPoint>,
@@ -164,6 +166,7 @@ impl Parser {
                 difficulty_name: String::new(),
                 audio_file: String::new(),
                 background_file: String::new(),
+                preview_time: None,
                 stack_leniency: 0.7,
                 difficulty: Difficulty {
                     hp: 5.0,
@@ -218,6 +221,10 @@ impl Parser {
         match key {
             "AudioFilename" => self.map.audio_file = value.replace('\\', "/"),
             "StackLeniency" => self.map.stack_leniency = value.parse().ok()?,
+            "PreviewTime" => {
+                let time = value.parse::<f64>().ok()?;
+                self.map.preview_time = (time >= 0.0).then_some(time + self.offset);
+            }
             "Mode" => self.map.mode = value.parse().ok()?,
             _ => {}
         }
@@ -482,6 +489,7 @@ mod tests {
 
 [General]
 AudioFilename: audio.mp3
+PreviewTime: 61500
 StackLeniency: 0.5
 Mode: 0
 
@@ -516,6 +524,9 @@ Combo1 : 255,128,0
         let map = Beatmap::parse(MAP.as_bytes()).unwrap();
         assert_eq!(map.audio_file, "audio.mp3");
         assert_eq!(map.background_file, "bg.jpg");
+        assert_eq!(map.preview_time, Some(61500.0));
+        let unset = Beatmap::parse(MAP.replace("61500", "-1").as_bytes()).unwrap();
+        assert_eq!(unset.preview_time, None);
         assert_eq!(map.difficulty.ar, 8.0, "AR falls back to OD");
         assert_eq!(map.combo_colours, vec![[255, 128, 0]]);
         assert_eq!(map.objects.len(), 3);
