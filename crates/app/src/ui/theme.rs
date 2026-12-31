@@ -1,10 +1,11 @@
 //! Colours, fonts and controls. Everything is flat, and colour is only used where it means something.
 
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2, Rect,
-    Response, Sense, Stroke, Ui, Vec2, pos2, vec2,
+    Align2, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, Painter,
+    Popup, PopupCloseBehavior, Pos2, Rect, RectAlign, Response, Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
 use rewind_core::sim::Ruleset;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 pub use egui_phosphor::fill as icon;
@@ -14,6 +15,10 @@ pub const PANEL: Color32 = Color32::from_rgb(27, 30, 39);
 pub const SELECTED: Color32 = Color32::from_rgb(51, 57, 75);
 pub const BAR: Color32 = Color32::from_rgb(15, 17, 22);
 pub const LINE: Color32 = Color32::from_rgb(44, 49, 64);
+/// Menus, and controls that hold several choices.
+pub const RAISED: Color32 = Color32::from_rgb(38, 43, 56);
+/// The choice of a menu, and controls that are off.
+pub const OFF: Color32 = Color32::from_rgb(58, 65, 83);
 /// Parts of a graph or a picture that are not there yet.
 pub const EMPTY: Color32 = Color32::from_rgb(52, 58, 74);
 pub const TEXT: Color32 = Color32::from_rgb(236, 238, 244);
@@ -22,7 +27,7 @@ pub const SECONDARY: Color32 = Color32::from_rgb(163, 169, 187);
 pub const MUTED: Color32 = Color32::from_rgb(148, 155, 176);
 pub const ACCENT: Color32 = Color32::from_rgb(255, 102, 171);
 pub const ACCENT_INK: Color32 = Color32::from_rgb(43, 7, 25);
-pub const WARNING: Color32 = Color32::from_rgb(255, 183, 77);
+pub const WARNING: Color32 = Color32::from_rgb(255, 139, 61);
 
 /// Animation time of hover effects, in seconds.
 const HOVER: f32 = 0.12;
@@ -141,25 +146,115 @@ pub fn hover_square(ui: &Ui, rect: Rect, response: &Response) {
     }
 }
 
-/// Three dots that open a menu.
-pub fn dots_button(ui: &mut Ui, rect: Rect) -> Response {
-    let response = ui.interact(rect, ui.scope_id().with("menu"), Sense::click());
+/// Something that opens a menu, and looks like a part of it while it is open.
+pub fn menu_button(ui: &Ui, rect: Rect, name: &str) -> Response {
+    let response = ui.interact(rect, ui.scope_id().with(name), Sense::click());
+    if Popup::is_id_open(ui.ctx(), Popup::default_response_id(&response)) {
+        ui.painter().rect_filled(rect, 0, RAISED);
+    }
     hover_square(ui, rect, &response);
+    response
+}
+
+/// Three dots that open a menu.
+pub fn dots_button(ui: &Ui, rect: Rect) -> Response {
+    let response = menu_button(ui, rect, "menu");
     for i in -1..=1 {
-        ui.painter().circle_filled(rect.center() + vec2(0.0, i as f32 * 7.0), 2.0, TEXT);
+        ui.painter().circle_filled(rect.center() + vec2(0.0, i as f32 * 8.0), 2.0, TEXT);
     }
     response.on_hover_text("Menu")
 }
 
-/// A line of a menu, with the key that does the same.
-pub fn menu_item(ui: &mut Ui, on: bool, label: &str, shortcut: &str) -> bool {
-    ui.add(egui::Button::selectable(on, label).shortcut_text(shortcut)).clicked()
+/// A menu that touches its button, above or below it.
+pub fn menu(
+    button: &Response,
+    align: RectAlign,
+    width: f32,
+    close: PopupCloseBehavior,
+    contents: impl FnOnce(&mut Ui),
+) {
+    let screen = button.ctx.content_rect();
+    let room = (button.rect.top() - screen.top()).max(screen.bottom() - button.rect.bottom());
+    Popup::menu(button)
+        .align(align)
+        .align_alternatives(&[])
+        .gap(0.0)
+        .frame(Frame::new().fill(RAISED).inner_margin(Margin::symmetric(0, 8)))
+        .close_behavior(close)
+        .show(|ui| {
+            ui.set_width(width);
+            ui.set_max_height(room - 16.0);
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
+            egui::ScrollArea::vertical().show(ui, contents);
+        });
+}
+
+fn menu_row(ui: &mut Ui, height: f32, fill: Color32) -> (Rect, Response) {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    ui.painter().rect_filled(rect, 0, fill);
+    hover_square(ui, rect, &response);
+    (rect, response)
+}
+
+const MENU_PAD: f32 = 20.0;
+
+/// A line of a menu, with the key that does the same. What can be turned on has a box.
+pub fn menu_item(ui: &mut Ui, on: Option<bool>, label: &str, shortcut: &str) -> bool {
+    let (rect, response) = menu_row(ui, 40.0, Color32::TRANSPARENT);
+    let painter = ui.painter();
+    let mut x = rect.left() + MENU_PAD;
+    if let Some(on) = on {
+        let place = Rect::from_center_size(pos2(x + 8.0, rect.center().y), Vec2::splat(16.0));
+        if on {
+            painter.rect_filled(place, 0, TEXT);
+        } else {
+            let stroke = Stroke::new(2.0, Color32::from_rgb(107, 114, 136));
+            painter.rect_stroke(place, 0, stroke, egui::StrokeKind::Inside);
+        }
+        x += 28.0;
+    }
+    painter.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, label, regular(15.0), TEXT);
+    let end = pos2(rect.right() - MENU_PAD, rect.center().y);
+    painter.text(end, Align2::RIGHT_CENTER, shortcut, regular(13.0), SECONDARY);
+    response.clicked()
+}
+
+/// One of several lines of a menu of which only one is chosen. The arrow tells the order of a list.
+pub fn menu_choice(ui: &mut Ui, on: bool, label: &str, note: &str, descending: Option<bool>) -> bool {
+    let (rect, response) = menu_row(ui, 36.0, if on { OFF } else { Color32::TRANSPARENT });
+    let painter = ui.painter();
+    let font = if on { bold(15.0) } else { regular(15.0) };
+    painter.text(pos2(rect.left() + MENU_PAD, rect.center().y), Align2::LEFT_CENTER, label, font, TEXT);
+    let end = pos2(rect.right() - MENU_PAD, rect.center().y);
+    painter.text(end, Align2::RIGHT_CENTER, note, regular(13.0), SECONDARY);
+    if let Some(descending) = descending.filter(|_| on) {
+        let stroke = Stroke::new(1.6, TEXT);
+        let down = if descending { 1.0 } else { -1.0 };
+        let c = end - vec2(8.0, 0.0);
+        let tip = c + vec2(0.0, 5.0 * down);
+        painter.line_segment([c - vec2(0.0, 5.6 * down), tip], stroke);
+        painter.line_segment([tip + vec2(-4.8, -4.8 * down), tip], stroke);
+        painter.line_segment([tip + vec2(4.8, -4.8 * down), tip], stroke);
+    }
+    response.clicked()
+}
+
+pub fn menu_title(ui: &mut Ui, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+    let place = pos2(rect.left() + MENU_PAD, rect.bottom() - 4.0);
+    ui.painter().text(place, Align2::LEFT_BOTTOM, text, regular(13.0), SECONDARY);
+}
+
+pub fn menu_line(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, LINE));
 }
 
 /// A thin cross, which the icon font only has inside of a box.
 pub fn close_button(ui: &mut Ui, size: f32, tooltip: &str) -> Response {
     let response = icon_button(ui, "", size, SECONDARY, tooltip);
-    cross(ui.painter(), response.rect.center(), size * 0.32, Stroke::new(1.8, SECONDARY));
+    cross(ui.painter(), response.rect.center(), size * 0.32, Stroke::new(1.8, TEXT));
     response
 }
 
@@ -180,35 +275,72 @@ pub fn main_button(ui: &Ui, rect: Rect, label: &str, size: f32) -> Response {
     response
 }
 
-/// One of several choices next to each other.
-pub fn choice(ui: &mut Ui, label: &str, font: FontId, on: bool) -> Response {
-    let text = ui.painter().layout_no_wrap(label.into(), font, Color32::PLACEHOLDER);
-    let (rect, response) = ui.allocate_exact_size(vec2(text.size().x + 20.0, 28.0), Sense::click());
-    ui.painter().rect_filled(rect, 0, if on { SELECTED } else { Color32::TRANSPARENT });
-    let ink = if on || response.hovered() { TEXT } else { SECONDARY };
-    ui.painter().galley_with_override_text_color(rect.center() - text.size() * 0.5, text, ink);
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+/// Several choices next to each other, of which one is always chosen.
+pub fn choices<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str, &str)]) {
+    let texts: Vec<_> = options
+        .iter()
+        .map(|(_, label, _)| ui.painter().layout_no_wrap((*label).into(), medium(14.0), Color32::PLACEHOLDER))
+        .collect();
+    let width = texts.iter().map(|t| t.size().x + 28.0).sum();
+    let (rect, whole) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0, RAISED);
+    let mut left = rect.left();
+    for (n, ((option, label, tip), text)) in options.iter().zip(texts).enumerate() {
+        let part = Rect::from_min_size(pos2(left, rect.top()), vec2(text.size().x + 28.0, rect.height()));
+        left = part.right();
+        let response = ui.interact(part, whole.id.with(n), Sense::click());
+        let on = value == option;
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *label));
+        let ink = match (on, response.hovered()) {
+            (true, _) => BACKGROUND,
+            (false, true) => TEXT,
+            (false, false) => SECONDARY,
+        };
+        if on {
+            ui.painter().rect_filled(part, 0, TEXT);
+        }
+        ui.painter().galley_with_override_text_color(part.center() - text.size() * 0.5, text, ink);
+        if response.on_hover_text(*tip).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            *value = *option;
+        }
     }
-    response
+}
+
+/// A straight slider. What is filled starts at `origin`.
+pub fn slider(ui: &mut Ui, width: f32, value: &mut f32, range: RangeInclusive<f32>, origin: f32) -> Response {
+    const HANDLE: f32 = 8.0;
+    let (rect, mut response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
+    let travel = rect.shrink2(vec2(HANDLE * 0.5, 0.0)).x_range();
+    if let Some(pointer) = response.interact_pointer_pos() {
+        let new = egui::remap_clamp(pointer.x, travel, range.clone());
+        if new != *value {
+            *value = new;
+            response.mark_changed();
+        }
+    }
+    response.widget_info(|| egui::WidgetInfo::slider(true, *value as f64, ""));
+    let x_of = |v: f32| egui::remap_clamp(v, range.clone(), travel);
+    let y = rect.center().y;
+    let rail = Rect::from_x_y_ranges(rect.x_range(), y - 2.0..=y + 2.0);
+    let (at, from) = (x_of(*value), if origin <= *range.start() { rect.left() } else { x_of(origin) });
+    ui.painter().rect_filled(rail, 0, OFF);
+    ui.painter().rect_filled(Rect::from_x_y_ranges(at.min(from)..=at.max(from), rail.y_range()), 0, TEXT);
+    ui.painter().rect_filled(Rect::from_center_size(pos2(at, y), vec2(HANDLE, 20.0)), 0, TEXT);
+    response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
-    let (rect, mut response) = ui.allocate_exact_size(vec2(36.0, 24.0), Sense::click());
+    let (rect, mut response) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::click());
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
     }
     let t = ui.ctx().animate_bool_with_time(response.id, *on, HOVER);
-    let track = Rect::from_center_size(rect.center(), vec2(36.0, 18.0));
-    ui.painter().rect_filled(track, 0, EMPTY.lerp_to_gamma(TEXT, t));
-    let x = egui::lerp(track.left() + 9.0..=track.right() - 9.0, t);
-    let knob = Rect::from_center_size(pos2(x, rect.center().y), vec2(12.0, 12.0));
+    ui.painter().rect_filled(rect, 0, OFF.lerp_to_gamma(TEXT, t));
+    let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
+    let knob = Rect::from_center_size(pos2(x, rect.center().y), Vec2::splat(16.0));
     ui.painter().rect_filled(knob, 0, SECONDARY.lerp_to_gamma(BACKGROUND, t));
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    response
+    response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// The letter of a client on its colour.

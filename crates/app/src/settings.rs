@@ -32,8 +32,6 @@ pub struct Settings {
     pub after_finishing: Reaction,
     /// Keep watching for plays after closing the window.
     pub stay_in_tray: bool,
-    /// Misses, slider breaks, 50s and 100s on the timeline.
-    pub shown_events: [bool; 4],
     /// Where to look for plays and beatmaps, in order of preference.
     pub folders: Vec<Folder>,
     /// Folders found automatically that the user does not want.
@@ -54,7 +52,6 @@ impl Default for Settings {
             after_failing: Reaction::Show,
             after_finishing: Reaction::Load,
             stay_in_tray: true,
-            shown_events: [true; 4],
             folders: Vec::new(),
             ignored_folders: Vec::new(),
         }

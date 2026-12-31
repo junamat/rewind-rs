@@ -389,7 +389,9 @@ impl App {
                 Page::Home => Page::Home,
             };
         }
-        if self.page == Page::Analyzer && self.dialog.is_none() {
+        // The settings leave the play in sight, and it can still be controlled.
+        let is_covered = self.dialog == Some(Dialog::Help);
+        if self.page == Page::Analyzer && !is_covered {
             for (key, older) in [(Key::PageUp, false), (Key::PageDown, true)] {
                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
                     && let Some(current) = &self.current
@@ -401,10 +403,9 @@ impl App {
             }
         }
         let Some(viewer) = &mut self.viewer else { return };
-        if self.page != Page::Analyzer || self.dialog.is_some() || ctx.egui_wants_keyboard_input() {
+        if self.page != Page::Analyzer || is_covered || ctx.egui_wants_keyboard_input() {
             return;
         }
-        let shown = self.settings.shown_events;
         ctx.input(|i| {
             let step = match i.modifiers {
                 m if m.command => 1.0,
@@ -424,8 +425,8 @@ impl App {
                     }
                     Key::ArrowUp | Key::W => viewer.step_speed(1),
                     Key::ArrowDown | Key::S => viewer.step_speed(-1),
-                    Key::Q => viewer.jump(-1, &shown),
-                    Key::E => viewer.jump(1, &shown),
+                    Key::Q => viewer.jump(-1),
+                    Key::E => viewer.jump(1),
                     _ if *repeat => {}
                     Key::Space => viewer.toggle(),
                     Key::F => viewer.hidden = !viewer.hidden,
@@ -662,7 +663,7 @@ fn write_png(image: &egui::ColorImage, path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::viewer::count_events;
+    use crate::session::EventKind;
     use egui_kittest::Harness;
 
     fn settle(harness: &mut Harness<App>, mut ready: impl FnMut(&App) -> bool) {
@@ -729,7 +730,8 @@ mod tests {
         harness.state_mut().viewer.as_mut().unwrap().set_ruleset(other);
         println!("judged again in {:?}", started.elapsed());
         let viewer = harness.state().viewer.as_ref().unwrap();
-        for (session, counts) in [(&session, count_events(&session)), (&viewer.session, viewer.event_counts)] {
+        for session in [&session, &viewer.session] {
+            let counts = EventKind::ALL.map(|k| session.events.iter().filter(|e| e.kind == k).count());
             let t = session.timeline.last();
             assert_eq!(counts, [t.miss, t.slider_breaks, t.meh, t.ok].map(|n| n as usize));
         }
@@ -737,7 +739,43 @@ mod tests {
         causes(&mut harness, "-other");
         harness.state_mut().viewer.as_mut().unwrap().set_ruleset(session.ruleset);
         harness.state_mut().dialog = Some(Dialog::Settings);
+        harness.state_mut().problems.insert(1, "Folder not found: /mnt/old/osu!".into());
         shot(&mut harness, "settings.png");
+        let press = |harness: &mut Harness<App>, place: egui::Pos2| {
+            harness.hover_at(place);
+            harness.step();
+            harness.drag_at(place);
+            harness.step();
+            harness.drop_at(place);
+            harness.step();
+        };
+        // Each change is undone, because they are saved.
+        let before = harness.state().settings.clone();
+        press(&mut harness, pos2(1554.0, 208.0));
+        assert_ne!(harness.state().settings.show_border, before.show_border);
+        press(&mut harness, pos2(1554.0, 208.0));
+        press(&mut harness, pos2(1316.0, 290.0));
+        assert_eq!(harness.state().settings.volume, 0.0);
+        harness.state_mut().settings.volume = before.volume;
+        press(&mut harness, pos2(1392.0, 460.0));
+        assert_eq!(harness.state().settings.after_finishing, Reaction::Nothing);
+        harness.state_mut().settings = before.clone();
+        harness.step();
+        press(&mut harness, pos2(1100.0, 640.0));
+        harness.key_press(Key::Escape);
+        harness.step();
+        assert!(harness.state().dialog.is_some(), "the first one only leaves the name");
+        harness.key_press(Key::Escape);
+        harness.step();
+        assert!(harness.state().dialog.is_none() && harness.state().page == Page::Analyzer);
+        assert!(harness.state().settings == before);
+        harness.state_mut().dialog = Some(Dialog::Settings);
+        harness.set_size(vec2(780.0, 500.0));
+        shot(&mut harness, "settings-tiny.png");
+        harness.set_size(vec2(1600.0, 900.0));
+        harness.state_mut().problems.clear();
+        harness.state_mut().dialog = Some(Dialog::Help);
+        shot(&mut harness, "help.png");
         harness.state_mut().dialog = None;
         harness.state_mut().page = Page::Home;
         settle(&mut harness, |app| app.home.has_scores());
@@ -753,16 +791,15 @@ mod tests {
             shot(&mut harness, name);
         }
         harness.set_size(vec2(1600.0, 900.0));
-        for (page, place, name) in
-            [(Page::Analyzer, pos2(1574.0, 856.0), "menu.png"), (Page::Home, pos2(1134.0, 30.0), "home-menu.png")]
-        {
+        for (page, place, name) in [
+            (Page::Analyzer, pos2(1579.0, 856.0), "menu.png"),
+            (Page::Analyzer, pos2(1540.0, 856.0), "volume.png"),
+            (Page::Analyzer, pos2(1503.0, 856.0), "speed.png"),
+            (Page::Home, pos2(1134.0, 30.0), "home-menu.png"),
+        ] {
             harness.state_mut().page = page;
             harness.step();
-            harness.hover_at(place);
-            harness.step();
-            harness.drag_at(place);
-            harness.step();
-            harness.drop_at(place);
+            press(&mut harness, place);
             shot(&mut harness, name);
             harness.key_press(Key::Escape);
             harness.step();

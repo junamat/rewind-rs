@@ -6,9 +6,13 @@ use crate::render::playfield::{MEH, MISS, OK};
 use crate::session::EventKind;
 use crate::settings::Settings;
 use crate::viewer::Viewer;
-use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
+use egui::{
+    Align2, Color32, CursorIcon, PopupCloseBehavior, Pos2, Rect, RectAlign, Sense, Shape, Stroke, Ui, pos2, vec2,
+};
 
 pub const HEIGHT: f32 = 92.0;
+/// Where the controls are centred.
+const MIDDLE: f32 = 48.0;
 pub const SPEEDS: [f64; 7] = [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0];
 
 fn event_colour(kind: EventKind) -> Color32 {
@@ -31,18 +35,18 @@ pub enum Action {
 
 pub fn show(ui: &mut Ui, rect: Rect, viewer: &mut Viewer, settings: &mut Settings) -> Option<Action> {
     ui.painter().rect_filled(rect, 0, BAR);
-    let middle = rect.top() + 48.0;
+    let middle = rect.top() + MIDDLE;
     let at = |x: f32, width: f32| Rect::from_center_size(pos2(x, middle), vec2(width, 44.0));
 
     if transport(ui, at(rect.left() + 50.0, 36.0), "Previous miss (Q)", Transport::Previous) {
-        viewer.jump(-1, &settings.shown_events);
+        viewer.jump(-1);
     }
     let play = if viewer.clock.is_playing() { Transport::Pause } else { Transport::Play };
     if transport(ui, at(rect.left() + 100.0, 48.0), "Play or pause (Space)", play) {
         viewer.toggle();
     }
     if transport(ui, at(rect.left() + 150.0, 36.0), "Next miss (E)", Transport::Next) {
-        viewer.jump(1, &settings.shown_events);
+        viewer.jump(1);
     }
     let now = viewer.clock.now().max(0.0);
     let text = format!("{}.{:03}", hud::clock(now), now as u64 % 1000);
@@ -51,14 +55,16 @@ pub fn show(ui: &mut Ui, rect: Rect, viewer: &mut Viewer, settings: &mut Setting
     let right = rect.right();
     let track = Rect::from_min_max(pos2(rect.left() + 260.0, rect.top()), pos2(right - 176.0, rect.bottom()));
     if track.width() > 40.0 {
-        timeline(ui, track, viewer, settings);
+        timeline(ui, track, viewer);
     }
     let length = hud::clock(viewer.session.end_time());
     let quiet = faded(TEXT, 0.55);
+    // As tall as the bar, so that their menus touch it.
+    let tall = |x: f32, width: f32| Rect::from_x_y_ranges(right - x - width..=right - x, rect.y_range());
     ui.painter().text(pos2(right - 142.0, middle), Align2::CENTER_CENTER, length, regular(14.0), quiet);
-    speed_menu(ui, at(right - 96.0, 36.0), viewer);
-    volume_menu(ui, at(right - 58.0, 34.0), settings);
-    more_menu(ui, at(right - 26.0, 30.0), viewer, settings)
+    speed_menu(ui, tall(78.0, 38.0), viewer);
+    volume_menu(ui, tall(42.0, 36.0), settings);
+    more_menu(ui, tall(0.0, 42.0), viewer, settings)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -104,7 +110,7 @@ fn transport(ui: &Ui, rect: Rect, tip: &str, kind: Transport) -> bool {
 }
 
 /// How hard the map is along the way, with the mistakes under it.
-fn timeline(ui: &mut Ui, area: Rect, viewer: &mut Viewer, settings: &Settings) {
+fn timeline(ui: &mut Ui, area: Rect, viewer: &mut Viewer) {
     const HEIGHT: f32 = 38.0;
     let response = ui.interact(area, ui.scope_id().with("timeline"), Sense::click_and_drag());
     let session = viewer.session.clone();
@@ -140,7 +146,7 @@ fn timeline(ui: &mut Ui, area: Rect, viewer: &mut Viewer, settings: &Settings) {
     }
 
     // The most important events are drawn last, on top.
-    for kind in EventKind::ALL.into_iter().rev().filter(|k| settings.shown_events[*k as usize]) {
+    for kind in EventKind::ALL.into_iter().rev() {
         let (top, height) =
             if matches!(kind, EventKind::Miss | EventKind::SliderBreak) { (4.0, 22.0) } else { (8.0, 13.0) };
         let mut last = f32::NEG_INFINITY;
@@ -185,18 +191,18 @@ fn speed_label(speed: f64) -> String {
 
 fn speed_menu(ui: &mut Ui, rect: Rect, viewer: &mut Viewer) {
     let current = viewer.clock.state().speed;
-    let button = ui.interact(rect, ui.scope_id().with("speed"), Sense::click());
-    hover_square(ui, rect, &button);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, speed_label(current), medium(16.0), TEXT);
-    egui::Popup::menu(&button.on_hover_text("Speed (Up and Down)")).align(egui::RectAlign::TOP).show(|ui| {
-        ui.set_min_width(110.0);
+    let button = menu_button(ui, rect, "speed");
+    let middle = pos2(rect.center().x, rect.top() + MIDDLE);
+    ui.painter().text(middle, Align2::CENTER_CENTER, speed_label(current), medium(16.0), TEXT);
+    let button = button.on_hover_text("Speed (Up and Down)");
+    menu(&button, RectAlign::TOP, 130.0, PopupCloseBehavior::CloseOnClick, |ui| {
         for speed in SPEEDS {
             let note = match speed {
                 0.75 => "HT",
                 1.5 => "DT",
                 _ => "",
             };
-            if menu_item(ui, (speed - current).abs() < 1e-3, &speed_label(speed), note) {
+            if menu_choice(ui, (speed - current).abs() < 1e-3, &speed_label(speed), note, None) {
                 viewer.clock.set_speed(speed);
             }
         }
@@ -209,33 +215,33 @@ fn volume_menu(ui: &mut Ui, rect: Rect, settings: &mut Settings) {
         v if v < 0.5 => icon::SPEAKER_LOW,
         _ => icon::SPEAKER_HIGH,
     };
-    let button = ui.interact(rect, ui.scope_id().with("volume"), Sense::click());
-    hover_square(ui, rect, &button);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icons(24.0), TEXT);
-    egui::Popup::menu(&button.on_hover_text("Volume (M to mute)"))
-        .align(egui::RectAlign::TOP)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.horizontal(|ui| {
-                if icon_button(ui, glyph, 18.0, SECONDARY, "Mute").clicked() {
-                    settings.muted = !settings.muted;
-                }
-                if ui.add(egui::Slider::new(&mut settings.volume, 0.0..=1.0).show_value(false)).changed() {
-                    settings.muted = false;
-                }
-                ui.label(format!("{:.0}%", settings.volume * 100.0));
-            });
+    let button = menu_button(ui, rect, "volume");
+    let middle = pos2(rect.center().x, rect.top() + MIDDLE);
+    ui.painter().text(middle, Align2::CENTER_CENTER, glyph, icons(24.0), TEXT);
+    let button = button.on_hover_text("Volume (M to mute)");
+    menu(&button, RectAlign::TOP, 280.0, PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            if icon_button(ui, glyph, 20.0, TEXT, "Mute").clicked() {
+                settings.muted = !settings.muted;
+            }
+            ui.add_space(10.0);
+            if slider(ui, 150.0, &mut settings.volume, 0.0..=1.0, 0.0).changed() {
+                settings.muted = false;
+            }
+            let (value, _) = ui.allocate_exact_size(vec2(54.0, 24.0), Sense::hover());
+            let text = format!("{:.0}%", settings.volume * 100.0);
+            ui.painter().text(value.right_center(), Align2::RIGHT_CENTER, text, medium(15.0), TEXT);
         });
+    });
 }
 
 fn more_menu(ui: &mut Ui, rect: Rect, viewer: &mut Viewer, settings: &mut Settings) -> Option<Action> {
     let mut action = None;
     let button = dots_button(ui, rect);
-    egui::Popup::menu(&button).align(egui::RectAlign::TOP_END).show(|ui| {
-        ui.set_min_width(230.0);
-        ui.spacing_mut().item_spacing.y = 2.0;
+    menu(&button, RectAlign::TOP_END, 280.0, PopupCloseBehavior::CloseOnClick, |ui| {
         let mut act = |ui: &mut Ui, label: &str, shortcut: &str, does: Action| {
-            if menu_item(ui, false, label, shortcut) {
+            if menu_item(ui, None, label, shortcut) {
                 action = Some(does);
             }
         };
@@ -243,21 +249,14 @@ fn more_menu(ui: &mut Ui, rect: Rect, viewer: &mut Viewer, settings: &mut Settin
         act(ui, "Recent plays", "L", Action::Recent);
         act(ui, "Open .osr", "Ctrl+O", Action::Open);
         act(ui, "Save a screenshot", "", Action::Screenshot);
-        ui.separator();
-        if menu_item(ui, viewer.hidden, "Hidden", "F") {
+        menu_line(ui);
+        if menu_item(ui, Some(viewer.hidden), "Hidden", "F") {
             viewer.hidden = !viewer.hidden;
         }
-        if menu_item(ui, settings.show_panels, "Side panel", "H") {
+        if menu_item(ui, Some(settings.show_panels), "Side panel", "H") {
             settings.show_panels = !settings.show_panels;
         }
-        ui.separator();
-        ui.label(egui::RichText::new("On the timeline").font(regular(12.0)).color(SECONDARY));
-        for (i, name) in ["Misses", "Slider breaks", "50s", "100s"].into_iter().enumerate() {
-            if menu_item(ui, settings.shown_events[i], name, &viewer.event_counts[i].to_string()) {
-                settings.shown_events[i] = !settings.shown_events[i];
-            }
-        }
-        ui.separator();
+        menu_line(ui);
         act(ui, "Settings", "", Action::Settings);
         act(ui, "Shortcuts", "", Action::Help);
     });

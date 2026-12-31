@@ -304,21 +304,16 @@ impl Home {
     fn menu(&mut self, ui: &mut Ui, rect: Rect) -> Option<Action> {
         let mut action = None;
         let button = dots_button(ui, rect);
-        egui::Popup::menu(&button).align(egui::RectAlign::BOTTOM_END).show(|ui| {
-            ui.set_min_width(220.0);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            let title = |ui: &mut Ui, text: &str| {
-                ui.label(egui::RichText::new(text).font(regular(12.0)).color(SECONDARY));
-            };
-            title(ui, "Show only");
-            if menu_item(ui, self.filter.with_misses, "With misses", "") {
+        menu(&button, egui::RectAlign::BOTTOM_END, 280.0, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+            menu_title(ui, "Show only");
+            if menu_item(ui, Some(self.filter.with_misses), "With misses", "") {
                 self.filter.with_misses = !self.filter.with_misses;
             }
-            if menu_item(ui, self.filter.today, "Today", "") {
+            if menu_item(ui, Some(self.filter.today), "Today", "") {
                 self.filter.today = !self.filter.today;
             }
-            ui.separator();
-            title(ui, "Sort by");
+            menu_line(ui);
+            menu_title(ui, "Sort by");
             let columns = [
                 (Column::Date, "Date"),
                 (Column::Map, "Title"),
@@ -330,22 +325,17 @@ impl Home {
             ];
             for (column, name) in columns {
                 let on = self.column == column;
-                let direction = match (on, self.descending) {
-                    (false, _) => "",
-                    (true, true) => icon::CARET_DOWN,
-                    (true, false) => icon::CARET_UP,
-                };
-                if menu_item(ui, on, name, direction) {
+                if menu_choice(ui, on, name, "", Some(self.descending)) {
                     // Choosing the same one again turns the list around.
                     self.descending = if on { !self.descending } else { column.starts_descending() };
                     self.column = column;
                 }
             }
-            ui.separator();
-            if menu_item(ui, false, "Settings", "") {
+            menu_line(ui);
+            if menu_item(ui, None, "Settings", "") {
                 action = Some(Action::Settings);
             }
-            if menu_item(ui, false, "Shortcuts", "") {
+            if menu_item(ui, None, "Shortcuts", "") {
                 action = Some(Action::Help);
             }
         });

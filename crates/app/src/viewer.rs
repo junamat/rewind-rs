@@ -39,7 +39,6 @@ pub struct Viewer {
     pub start: f64,
     pub hidden: bool,
     pub keys: Vec<Key>,
-    pub event_counts: [usize; 4],
     /// Real milliseconds at each side of the key overlay.
     pub key_window: f64,
 }
@@ -54,7 +53,6 @@ impl Viewer {
             clock: Clock::new(start, session.end_time(), mods.rate(), pitch, volume),
             hidden: mods.has("HD"),
             keys: keys(&session),
-            event_counts: count_events(&session),
             session: Arc::new(session),
             audio: None,
             picture: None,
@@ -67,7 +65,6 @@ impl Viewer {
     pub fn set_ruleset(&mut self, ruleset: Ruleset) {
         if ruleset != self.session.ruleset {
             self.session = Arc::new(self.session.under(ruleset));
-            self.event_counts = count_events(&self.session);
         }
     }
 
@@ -92,13 +89,11 @@ impl Viewer {
         }
     }
 
-    /// Pauses at the next or previous event of the kinds shown on the timeline.
-    /// There are too many 100s to stop at each one, unless nothing else is shown.
-    pub fn jump(&self, direction: i32, shown: &[bool; 4]) {
-        let all = !shown[..3].contains(&true);
-        let stops = |kind: EventKind| shown[kind as usize] && (all || kind != EventKind::Ok);
-        let times = self.session.events.iter().filter(|e| stops(e.kind)).map(|e| e.time);
-        self.jump_among(times, direction);
+    /// Pauses at the next or previous miss, or at the worst thing that happened in a play without any.
+    pub fn jump(&self, direction: i32) {
+        let events = &self.session.events;
+        let worst = EventKind::ALL.into_iter().find(|k| events.iter().any(|e| e.kind == *k));
+        self.jump_among(events.iter().filter(|e| Some(e.kind) == worst).map(|e| e.time), direction);
     }
 
     /// Pauses at the last miss, usually the reason why a play was failed.
@@ -125,10 +120,6 @@ impl Viewer {
         self.clock.pause();
         self.clock.seek(time);
     }
-}
-
-pub fn count_events(session: &Session) -> [usize; 4] {
-    EventKind::ALL.map(|k| session.events.iter().filter(|e| e.kind == k).count())
 }
 
 fn keys(session: &Session) -> Vec<Key> {
