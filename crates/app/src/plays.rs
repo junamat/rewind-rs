@@ -135,7 +135,7 @@ pub fn neighbour<'a>(scores: &'a [Score], replay: &Path, older: bool) -> Option<
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use rewind_core::mods::Mods;
     use rewind_library::ClientKind;
@@ -161,7 +161,7 @@ mod tests {
         }
     }
 
-    fn plays() -> Vec<Score> {
+    pub fn plays() -> Vec<Score> {
         let hddt = r#"[{"acronym":"HD"},{"acronym":"DT"}]"#;
         vec![
             play("a", 50, 0.90, 3, hddt),

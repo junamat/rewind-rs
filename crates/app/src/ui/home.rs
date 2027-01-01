@@ -158,15 +158,25 @@ impl Home {
         self.scroll_to_top = true;
     }
 
-    /// Returns whether there was something to clear.
+    /// Returns whether the search was hiding every play, so there was no selected one to keep.
     pub fn clear_search(&mut self) -> bool {
         if self.filter.search.is_empty() {
             return false;
         }
+        let was_empty = self.lines.is_empty();
         self.filter.search.clear();
+        self.filter_again();
+        was_empty
+    }
+
+    /// After a change in the filter. The selected play stays while it passes, and otherwise the first one takes over.
+    fn filter_again(&mut self) {
+        let selected = self.selected_play().map(|s| s.replay.clone());
         self.arrange();
         self.scroll_to_top = true;
-        true
+        if let Some(replay) = selected {
+            self.choose(&replay);
+        }
     }
 
     /// Selects a play and scrolls to it, unless the search or the filters hide it.
@@ -345,9 +355,13 @@ impl Home {
             action = self.panel(ui, rect.with_min_x(main.right()), settings, is_active, target).or(action);
         }
         // Last, because the search field asks to be scrolled into view, and any list after it obeys.
-        let before = (self.filter.clone(), self.column, self.descending);
+        let filter = self.filter.clone();
+        let order = (self.column, self.descending);
         action = self.bar(ui, bar, folders).or(action);
-        if (self.filter.clone(), self.column, self.descending) != before {
+        if self.filter != filter {
+            self.filter_again();
+            ui.ctx().request_repaint();
+        } else if (self.column, self.descending) != order {
             self.arrange();
             self.scroll_to_top = true;
             ui.ctx().request_repaint();
@@ -477,7 +491,10 @@ impl Home {
             let (top, bottom) = (self.tops[self.selected], self.tops[self.selected + 1]);
             let above =
                 if self.selected > 0 && matches!(self.lines[self.selected - 1], Line::Day(_)) { DAY } else { 0.0 };
-            area = area.vertical_scroll_offset(self.scroll.clamp((bottom - rect.height()).max(0.0), top - above));
+            // The list may have become shorter.
+            let end = (self.tops[self.lines.len()] - rect.height()).max(0.0);
+            area =
+                area.vertical_scroll_offset(self.scroll.min(end).clamp((bottom - rect.height()).max(0.0), top - above));
         }
         let mut action = None;
         let mut toggled = None;
@@ -924,5 +941,32 @@ pub fn ruleset(kind: ClientKind) -> Ruleset {
     match kind {
         ClientKind::Lazer => Ruleset::Lazer,
         ClientKind::Stable => Ruleset::Stable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_search_keeps_the_selected_play() {
+        let mut home = Home::new(egui::Context::default());
+        home.set_scores(plays::tests::plays());
+        let search = |home: &mut Home, text: &str| {
+            home.filter.search = text.into();
+            home.filter_again();
+            home.chosen().map(|p| p.display().to_string())
+        };
+        home.choose(Path::new("/a-30"));
+        assert_eq!(search(&mut home, "song").as_deref(), Some("/a-30"));
+        assert_eq!(search(&mut home, "song a").as_deref(), Some("/a-30"));
+        // It no longer matches, so the most recent one that does takes its place.
+        assert_eq!(search(&mut home, "song a +dt").as_deref(), Some("/a-50"));
+        assert_eq!(search(&mut home, "song c").as_deref(), Some("/c-20"));
+        assert!(!home.clear_search());
+        assert_eq!(home.chosen(), Some(Path::new("/c-20")));
+        assert_eq!(search(&mut home, "nothing"), None);
+        assert!(home.clear_search());
+        assert_eq!(home.chosen(), Some(Path::new("/a-50")));
     }
 }
