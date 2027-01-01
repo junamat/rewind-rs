@@ -19,7 +19,7 @@ A replay analyzer for osu!standard that tells you **why** you missed. It is a re
   | underaim | stopped short of it | early tap | tapped too early |
   | sideways | off to one side | late tap | tapped too late |
   | early aim | left before the tap | notelock | an earlier note was still blocking it |
-  | late aim | arrived after the tap | overlap | an earlier note under the cursor took the tap |
+  | late aim | arrived after the tap | overlap | an earlier note under the cursor took the tap (only in osu!lazer) |
   | | | extra tap | a tap that no note asked for |
   | | | stuck key | a key was still held from before |
 

@@ -479,7 +479,7 @@ pub fn lanes(ui: &mut Ui, rect: Rect, viewer: &mut Viewer) -> Response {
         }
         // The mistake may have been at an earlier note.
         let (pressed, moment) = match miss.detail {
-            Detail::Held(p) | Detail::Mistimed { press: p, .. } => (Some(p), moment),
+            Detail::Held(p) | Detail::Mistimed { press: p, .. } | Detail::Started { press: p, .. } => (Some(p), moment),
             Detail::Untapped(object) => (None, objects[object].time),
             _ => (miss.press, moment),
         };

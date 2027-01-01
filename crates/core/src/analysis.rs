@@ -51,7 +51,7 @@ pub enum Cause {
     LateTap,
     /// The tap was good, but an earlier note still blocked this one.
     NoteLock,
-    /// The tap was good, but an earlier note under the cursor took it.
+    /// The tap was good, but an earlier note under the cursor took it. Only used with osu!lazer's note lock.
     Overlap,
     /// A tap that was not meant for any note.
     ExtraTap,
@@ -127,6 +127,11 @@ pub enum Detail {
         press: usize,
         by: f64,
     },
+    /// The same, when that tap failed for any other reason.
+    Started {
+        object: usize,
+        press: usize,
+    },
     /// The press that stayed down.
     Held(usize),
 }
@@ -168,6 +173,17 @@ impl Miss {
                 let side = if by < 0.0 { "early" } else { "late" };
                 format!("note {} was tapped {:.0} ms {side}", number(object), by.abs())
             }
+            (_, Detail::Started { object, .. }) => {
+                let note = number(object);
+                match self.cause {
+                    Cause::Overaim => format!("went past note {note}"),
+                    Cause::Underaim => format!("stopped short of note {note}"),
+                    Cause::Sideways => format!("went to the side of note {note}"),
+                    Cause::EarlyAim => format!("left note {note} before its tap"),
+                    Cause::LateAim => format!("got to note {note} after its tap"),
+                    _ => format!("note {note} was blocked"),
+                }
+            }
             (_, Detail::Held(press)) => match sim.presses[press].target {
                 PressTarget::Judged(object) => {
                     format!("{} held since note {}", key(sim.presses[press].side), number(object))
@@ -190,9 +206,13 @@ impl Miss {
             (Cause::LateTap, Detail::Time(t)) => format!("+{t:.0} ms"),
             (_, Detail::Time(t)) => format!("{t:.0} ms"),
             (_, Detail::Mistimed { by, .. }) => format!("{}{:.0} ms", if by < 0.0 { "−" } else { "+" }, by.abs()),
-            (_, Detail::Pending(object) | Detail::Taken(object) | Detail::Untapped(object)) => {
-                format!("note {}", map.objects[object].combo_number)
-            }
+            (
+                _,
+                Detail::Pending(object)
+                | Detail::Taken(object)
+                | Detail::Untapped(object)
+                | Detail::Started { object, .. },
+            ) => format!("note {}", map.objects[object].combo_number),
             (_, Detail::Held(press)) => key(sim.presses[press].side).into(),
             (_, Detail::Nothing) => String::new(),
         }
@@ -393,14 +413,21 @@ impl Context<'_> {
             Some(p) => (self.sim.presses[p].time, self.sim.presses[p].pos),
             None => (note.time, self.replay.cursor_at(note.time).unwrap_or(note.pos)),
         };
-        let aim = self.aim_error(i, cursor, time);
+        let (mut cursor, mut aim) = (cursor, self.aim_error(i, cursor, time));
         let (cause, detail) = match press {
             Some(p) if j.press.is_some() => (self.explain_bad_hit(i, p), None),
-            Some(p) => self.explain_tap(j, p, aim),
+            Some(p) => self.explain_tap(j, p),
             None if self.stuck_key(i).is_some() => (Cause::StuckKey, None),
             None => (Cause::NoTap, None),
         };
         let detail = detail.unwrap_or_else(|| self.detail(i, cause, press, aim));
+        // The aim that failed was the one at the earlier note.
+        if let Detail::Started { object, press } = detail
+            && cause.is_aim()
+        {
+            let press = &self.sim.presses[press];
+            (cursor, aim) = (press.pos, self.aim_error(object, press.pos, press.time));
+        }
         Miss { object: i, time: j.time, cause, press, cursor, aim, detail }
     }
 
@@ -446,25 +473,34 @@ impl Context<'_> {
         }
     }
 
-    fn explain_tap(&self, j: &Judgement, p: usize, aim: AimError) -> (Cause, Option<Detail>) {
+    fn explain_tap(&self, j: &Judgement, p: usize) -> (Cause, Option<Detail>) {
         let (i, press) = (j.object, &self.sim.presses[p]);
-        let (note, windows, rate) = (&self.map.objects[i], self.rules.windows, self.rules.rate);
         if press.target == PressTarget::Blocked(i) {
             return (Cause::NoteLock, None);
         }
-        let mistimed = if press.time > note.time { Cause::LateTap } else { Cause::EarlyTap };
-        let is_inside = self.is_inside(i, press.pos);
-        if (press.time - note.time).abs() > windows.meh || (is_inside && j.time < press.time) {
-            return (mistimed, None);
+        if !self.is_inside(i, press.pos) {
+            return (self.explain_outside(i, p), None);
         }
-        if is_inside {
-            return match press.target {
-                PressTarget::Judged(taker) => self.explain_overlap(taker),
-                // It went to a slider that was still pending.
-                _ => (Cause::NoteLock, None),
-            };
+        let offset = press.time - self.map.objects[i].time;
+        if offset.abs() > self.rules.windows.meh || j.time < press.time {
+            return (if offset > 0.0 { Cause::LateTap } else { Cause::EarlyTap }, None);
         }
+        match press.target {
+            PressTarget::Judged(taker) => self.explain_overlap(taker),
+            // It went to a slider that was still pending.
+            _ => (Cause::NoteLock, None),
+        }
+    }
 
+    /// A tap for a note with the cursor off it. Either of them could be to blame.
+    fn explain_outside(&self, i: usize, p: usize) -> Cause {
+        let press = &self.sim.presses[p];
+        let (note, windows, rate) = (&self.map.objects[i], self.rules.windows, self.rules.rate);
+        let aim = self.aim_error(i, press.pos, press.time);
+        let mistimed = if press.time > note.time { Cause::LateTap } else { Cause::EarlyTap };
+        if (press.time - note.time).abs() > windows.meh {
+            return mistimed;
+        }
         let (previous, next) = self.neighbours(i);
         let halfway = |other: usize| (self.map.objects[other].time + note.time) * 0.5;
         let start = previous.map_or(f64::MIN, halfway);
@@ -477,7 +513,7 @@ impl Context<'_> {
         let was_on = self.time_on(i, (press.time - around).max(start).min(press.time), press.time) >= STAY;
         let will_be_on = self.time_on(i, press.time, (press.time + around).min(end).max(press.time)) >= STAY;
         if was_on && will_be_on && !grazed {
-            return (geometric_cause(aim), None);
+            return geometric_cause(aim);
         }
         // Better aim would have been enough for this tap.
         let aim_is_to_blame = grazed && press.pos.distance(closest) <= self.map.radius;
@@ -486,19 +522,19 @@ impl Context<'_> {
             && self.time_on(i, note.time - windows.great, note.time + windows.great) >= STAY
             && self.is_on_time(i, start, end)
         {
-            return (mistimed, None);
+            return mistimed;
         }
         if grazed && depth <= 1.0 {
-            return (geometric_cause(aim), None);
+            return geometric_cause(aim);
         }
         if will_be_on && !was_on {
             let is_coming = self.is_approaching(i, press.time, previous);
-            return (if is_coming { Cause::LateAim } else { geometric_cause(aim) }, None);
+            return if is_coming { Cause::LateAim } else { geometric_cause(aim) };
         }
         if was_on && self.is_leaving(i, press, next) {
-            return (Cause::EarlyAim, None);
+            return Cause::EarlyAim;
         }
-        (geometric_cause(aim), None)
+        geometric_cause(aim)
     }
 
     /// The tap was good, but it went to an earlier note that was still pending under the cursor. Each
@@ -512,31 +548,31 @@ impl Context<'_> {
         {
             first = earlier;
         }
-        let Some(press) = self.taps[first] else { return overlap };
+        let untapped = (Cause::NoTap, Some(Detail::Untapped(first)));
+        // With osu!stable's note lock it is always called by what started it.
+        let can_overlap = !self.rules.classic_note_lock;
+        let Some(press) = self.taps[first] else { return if can_overlap { overlap } else { untapped } };
         let (windows, rate) = (self.rules.windows, self.rules.rate);
         let (great, by) = (windows.great / rate, self.offset(first, press));
         let usual = self.rhythm(&self.taps, first).unwrap_or(0.0);
-        let mistimed = Some(Detail::Mistimed { object: first, press, by });
-        if by < -windows.meh / rate {
+        let mistimed = if by < 0.0 { Cause::EarlyTap } else { Cause::LateTap };
+        let cause = if by < -windows.meh / rate {
             // So early that it was not for that note.
-            (Cause::NoTap, Some(Detail::Untapped(first)))
-        } else if by < -great && self.keeps_faster_rhythm(first, by - usual) {
-            (Cause::ExtraTap, mistimed)
+            return untapped;
         } else if by.abs() > great && (by - usual) * by.signum() > great {
-            (if by < 0.0 { Cause::EarlyTap } else { Cause::LateTap }, mistimed)
+            mistimed
+        } else if can_overlap {
+            return overlap;
+        } else if self.is_inside(first, self.sim.presses[press].pos) {
+            if by > windows.meh / rate { mistimed } else { Cause::NoteLock }
         } else {
-            overlap
-        }
-    }
-
-    /// Whether a tap this far from a note goes on with the notes before it, which were much closer
-    /// together, as if there was one more of them.
-    fn keeps_faster_rhythm(&self, i: usize, by: f64) -> bool {
-        let Some(previous) = self.neighbours(i).0 else { return false };
-        let Some(earlier) = self.neighbours(previous).0 else { return false };
-        let gap = |from: usize, to: usize| (self.map.objects[to].time - self.map.objects[from].time) / self.rules.rate;
-        let (before, now) = (gap(earlier, previous), gap(previous, i));
-        before < now * 0.6 && (by - (before - now)).abs() <= self.rules.windows.great / self.rules.rate
+            self.explain_outside(first, press)
+        };
+        let detail = match cause {
+            Cause::EarlyTap | Cause::LateTap => Detail::Mistimed { object: first, press, by },
+            _ => Detail::Started { object: first, press },
+        };
+        (cause, Some(detail))
     }
 
     /// The closest notes before and after one that are not at the same time.
@@ -924,12 +960,9 @@ mod tests {
     }
 
     /// A stream of notes every 100 ms that almost touch, and a tap for each one. These are its offsets.
-    fn stream(offsets: &[Option<f64>]) -> Vec<(String, String)> {
+    /// The tap for the note at `missed` is off the note.
+    fn stream(ruleset: Ruleset, offsets: &[Option<f64>], missed: Option<usize>) -> Vec<(String, String)> {
         let times: Vec<f64> = (0..offsets.len()).map(|n| 1000.0 + n as f64 * 100.0).collect();
-        timed_stream(&times, offsets)
-    }
-
-    fn timed_stream(times: &[f64], offsets: &[Option<f64>]) -> Vec<(String, String)> {
         let (head, _) = MAP.split_once("100,100,1000").unwrap();
         let x = |n: usize| 100.0 + n as f32 * 10.0;
         let mut map = head.replace("OverallDifficulty:5", "OverallDifficulty:8");
@@ -939,14 +972,14 @@ mod tests {
             if let Some(offset) = offset {
                 let (left, tap) = (n % 2 == 0, time + offset);
                 // The first ones of a mistake are made before the cursor gets to the stream.
-                let y = if *offset <= -40.0 { 20.0 } else { 100.0 };
+                let y = if *offset <= -40.0 || missed == Some(n) { 20.0 } else { 100.0 };
                 frames.extend([(tap, x(n), y, left, !left), (tap + 30.0, x(n), y, false, false)]);
             }
         }
-        frames.push((times[times.len() - 1] + 500.0, x(times.len() - 1), 100.0, false, false));
+        frames.push((times[times.len() - 1] + 700.0, x(times.len() - 1), 100.0, false, false));
         let parsed = Playable::new(&Beatmap::parse(map.as_bytes()).unwrap(), &Mods::default());
         let replay = replay(&frames, Mods::default());
-        let rules = Rules::under(Ruleset::Lazer, &parsed, &replay.mods, &replay);
+        let rules = Rules::under(ruleset, &parsed, &replay.mods, &replay);
         let sim = simulate(&parsed, &replay, rules);
         let misses = Analysis::new(&parsed, &replay, &sim, &rules).misses;
         misses.iter().map(|m| (m.cause.label().into(), m.sentence(&parsed, &sim, &rules))).collect()
@@ -955,18 +988,21 @@ mod tests {
     #[test]
     fn taps_taken_by_earlier_notes_are_explained_by_what_started_it() {
         let good = Some(0.0);
-        assert_eq!(stream(&[good; 8]), []);
-        let say = |found: Vec<(String, String)>, label: &str, sentence: &str| {
-            assert_eq!(found, [(label.to_owned(), sentence.to_owned())]);
+        let say = |ruleset, offsets: &[_], missed, label: &str, sentence: &str| {
+            assert_eq!(stream(ruleset, offsets, missed), [(label.to_owned(), sentence.to_owned())]);
         };
-        // Each note is hit with the tap of the next one, and the last one is left without any.
-        say(stream(&[good, good, good, good, good, None, good, good]), "overlap", "note 7 took the tap");
+        let untapped = [good, good, good, good, good, None, good, good];
         let early = [good, good, good, good, good, Some(-45.0), good, good];
-        say(stream(&early), "early tap", "note 6 was tapped 45 ms early");
-        // A triple where there were only two notes.
-        let times = [1000.0, 1100.0, 1200.0, 1300.0, 1400.0, 1600.0, 1700.0, 1800.0];
-        let triple = [good, good, good, good, good, Some(-95.0), good, good];
-        say(timed_stream(&times, &triple), "extra tap", "note 6 was tapped 95 ms early");
+        for ruleset in [Ruleset::Lazer, Ruleset::Stable] {
+            assert_eq!(stream(ruleset, &[good; 8], None), []);
+            say(ruleset, &early, None, "early tap", "note 6 was tapped 45 ms early");
+        }
+        // Each note is hit with the tap of the next one, and the last one is left without any.
+        say(Ruleset::Lazer, &untapped, None, "overlap", "note 7 took the tap");
+        say(Ruleset::Lazer, &[good; 8], Some(5), "overlap", "note 7 took the tap");
+        // It is never an overlap with the note lock of osu!stable.
+        say(Ruleset::Stable, &untapped, None, "no tap", "note 6 was not tapped");
+        say(Ruleset::Stable, &[good; 8], Some(5), "overaim", "went past note 6");
     }
 
     #[test]
