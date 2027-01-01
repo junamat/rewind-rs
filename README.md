@@ -15,11 +15,12 @@ A replay analyzer for osu!standard that tells you **why** you missed. It is a re
 
   | Aim | | Tapping | |
   |---|---|---|---|
-  | overaim | went past the note | no tap | on the note, but no key was pressed |
-  | underaim | stopped short of it | early tap | tapped too early to score |
-  | sideways | off to one side | late tap | tapped after the hit window |
+  | overaim | went past the note | no tap | no key was pressed for it |
+  | underaim | stopped short of it | early tap | tapped too early |
+  | sideways | off to one side | late tap | tapped too late |
   | early aim | left before the tap | notelock | an earlier note was still blocking it |
-  | late aim | arrived after the tap | extra tap | second tap for the previous note |
+  | late aim | arrived after the tap | overlap | an earlier note under the cursor took the tap |
+  | | | extra tap | a tap that no note asked for |
   | | | stuck key | a key was still held from before |
 
 - Opens with your last play, and keeps every other one in a library that you can search, filter and sort,

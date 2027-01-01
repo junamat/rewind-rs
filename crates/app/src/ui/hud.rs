@@ -477,7 +477,12 @@ pub fn lanes(ui: &mut Ui, rect: Rect, viewer: &mut Viewer) -> Response {
         if moment > time + 0.5 || moment < time - span * 1.5 {
             continue;
         }
-        let pressed = if let Detail::Held(p) = miss.detail { Some(p) } else { miss.press };
+        // The mistake may have been at an earlier note.
+        let (pressed, moment) = match miss.detail {
+            Detail::Held(p) | Detail::Mistimed { press: p, .. } => (Some(p), moment),
+            Detail::Untapped(object) => (None, objects[object].time),
+            _ => (miss.press, moment),
+        };
         let red = colour(MISS);
         if let Some(press) = pressed.map(|p| &presses[p]) {
             let bar = bar(press.time, press.release, press.side);

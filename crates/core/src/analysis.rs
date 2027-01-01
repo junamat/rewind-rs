@@ -1,5 +1,8 @@
 //! Explains why each note was missed, and measures how the player aims.
 //!
+//! First, every tap of the play is paired with the note that it was probably meant for. Then each miss
+//! gets its cause from where the cursor was around its tap, and from how far off the tap was.
+//!
 //! Aim is judged relative to the movement towards a note. Going past it is overaim, stopping short
 //! of it is underaim, and drifting off the line is a sideways error.
 
@@ -8,14 +11,27 @@ use crate::playable::{HitObject, Playable};
 use crate::replay::Replay;
 use crate::sim::{Judgement, Outcome, Part, Press, PressTarget, Rules, Side, Simulation};
 
-/// When the cursor was on the note this close to the tap, the problem was timing, not distance.
-/// It is one frame at 60 Hz: any longer and it hides most of the overaim and underaim.
-const AIM_TIMING: f64 = 16.0;
-/// Taps this long after the hit window has closed still count as an attempt.
-const LATE_TAP: f64 = 100.0;
+/// The cost of leaving a note without a tap, or a tap without a note, when they are paired. Like the
+/// rest of the times here, in real milliseconds.
+const NO_TAP: f64 = 150.0;
+const SPARE_TAP: f64 = 100.0;
+/// The cost of a tap that reached another note.
+const OTHER_NOTE: f64 = 10.0;
+/// Taps this far outside of the hit window still count as an attempt.
+const OUTSIDE: f64 = 100.0;
+/// The rhythm of the player comes from this many taps, no older than `RHYTHM_AGE`.
+const RHYTHM: usize = 8;
+const RHYTHM_AGE: f64 = 3000.0;
+/// How far from the centre, in circle radii, the cursor only grazed a note.
+const GRAZED: f32 = 0.7;
+/// The cursor has to stay on a note for this long to count as being there.
+const STAY: f64 = 8.0;
+/// How long before and after a tap to look for the cursor on the note.
+const AROUND_TAP: f64 = 50.0;
+/// How long before and after a note and its tap the cursor is aiming at it.
+const ATTEMPT: f64 = 100.0;
 /// How far back to look when the direction has to come from the movement of the cursor.
 const MOVEMENT: f64 = 40.0;
-const STEP: f64 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Cause {
@@ -29,20 +45,22 @@ pub enum Cause {
     EarlyAim,
     /// The cursor was still on its way to the note.
     LateAim,
-    /// The cursor was on the note, but no key was pressed.
+    /// No key was pressed for the note.
     NoTap,
     EarlyTap,
     LateTap,
     /// The tap was good, but an earlier note still blocked this one.
     NoteLock,
-    /// A second tap right after the one for the previous note.
+    /// The tap was good, but an earlier note under the cursor took it.
+    Overlap,
+    /// A tap that was not meant for any note.
     ExtraTap,
     /// A key was still down from an earlier note.
     StuckKey,
 }
 
 impl Cause {
-    pub const ALL: [Cause; 11] = [
+    pub const ALL: [Cause; 12] = [
         Cause::Overaim,
         Cause::Underaim,
         Cause::Sideways,
@@ -52,6 +70,7 @@ impl Cause {
         Cause::EarlyTap,
         Cause::LateTap,
         Cause::NoteLock,
+        Cause::Overlap,
         Cause::ExtraTap,
         Cause::StuckKey,
     ];
@@ -67,6 +86,7 @@ impl Cause {
             Cause::EarlyTap => "early tap",
             Cause::LateTap => "late tap",
             Cause::NoteLock => "notelock",
+            Cause::Overlap => "overlap",
             Cause::ExtraTap => "extra tap",
             Cause::StuckKey => "stuck key",
         }
@@ -96,6 +116,17 @@ pub enum Detail {
     Time(f64),
     /// The earlier note that blocked this one.
     Pending(usize),
+    /// The earlier note that took the tap.
+    Taken(usize),
+    /// An earlier note that was not tapped, so the next ones were hit with the taps of others.
+    Untapped(usize),
+    /// A mistimed tap for an earlier note, with the same effect. The real milliseconds are negative
+    /// when it was early.
+    Mistimed {
+        object: usize,
+        press: usize,
+        by: f64,
+    },
     /// The press that stayed down.
     Held(usize),
 }
@@ -131,13 +162,23 @@ impl Miss {
             },
             (_, Detail::Time(t)) => format!("{t:.0} ms after the last tap"),
             (_, Detail::Pending(object)) => format!("note {} was still pending", number(object)),
+            (_, Detail::Taken(object)) => format!("note {} took the tap", number(object)),
+            (_, Detail::Untapped(object)) => format!("note {} was not tapped", number(object)),
+            (_, Detail::Mistimed { object, by, .. }) => {
+                let side = if by < 0.0 { "early" } else { "late" };
+                format!("note {} was tapped {:.0} ms {side}", number(object), by.abs())
+            }
             (_, Detail::Held(press)) => match sim.presses[press].target {
                 PressTarget::Judged(object) => {
                     format!("{} held since note {}", key(sim.presses[press].side), number(object))
                 }
                 _ => format!("{} held since before", key(sim.presses[press].side)),
             },
-            (_, Detail::Nothing) => "on the note, no key pressed".into(),
+            (Cause::NoTap, Detail::Nothing) if self.aim.along.hypot(self.aim.across) <= 1.0 => {
+                "on the note, no key pressed".into()
+            }
+            (Cause::NoTap, Detail::Nothing) => "no key pressed".into(),
+            (_, Detail::Nothing) => "something else took the tap".into(),
         }
     }
 
@@ -148,7 +189,10 @@ impl Miss {
             (Cause::EarlyTap, Detail::Time(t)) => format!("−{t:.0} ms"),
             (Cause::LateTap, Detail::Time(t)) => format!("+{t:.0} ms"),
             (_, Detail::Time(t)) => format!("{t:.0} ms"),
-            (_, Detail::Pending(object)) => format!("note {}", map.objects[object].combo_number),
+            (_, Detail::Mistimed { by, .. }) => format!("{}{:.0} ms", if by < 0.0 { "−" } else { "+" }, by.abs()),
+            (_, Detail::Pending(object) | Detail::Taken(object) | Detail::Untapped(object)) => {
+                format!("note {}", map.objects[object].combo_number)
+            }
             (_, Detail::Held(press)) => key(sim.presses[press].side).into(),
             (_, Detail::Nothing) => String::new(),
         }
@@ -177,11 +221,11 @@ pub struct Analysis {
 
 impl Analysis {
     pub fn new(map: &Playable, replay: &Replay, sim: &Simulation, rules: &Rules) -> Analysis {
-        let context = Context { map, replay, sim, rules };
         let judged: Vec<&Judgement> = sim.judgements.iter().filter(|j| is_note(map, j)).collect();
-        let missed: Vec<&Judgement> = judged.iter().copied().filter(|j| !j.outcome.is_hit()).collect();
-        let presses = context.match_presses(&missed);
-        let misses: Vec<Miss> = missed.iter().zip(presses).map(|(j, press)| context.explain(j, press)).collect();
+        let mut context = Context { map, replay, sim, rules, taps: Vec::new() };
+        context.taps = context.pair_taps(&judged);
+        let missed = judged.iter().filter(|j| !j.outcome.is_hit());
+        let misses: Vec<Miss> = missed.map(|j| context.explain(j)).collect();
 
         let mut next_miss = misses.iter();
         let aim = judged
@@ -227,77 +271,136 @@ struct Context<'a> {
     replay: &'a Replay,
     sim: &'a Simulation,
     rules: &'a Rules,
+    /// The tap that was probably meant for each object, whatever the game did with it.
+    taps: Vec<Option<usize>>,
+}
+
+/// The cheapest ways of pairing all the notes up to one with the taps before `first`, and then with one
+/// more each time.
+struct Row {
+    first: usize,
+    costs: Vec<f64>,
+    steps: Vec<Step>,
+}
+
+#[derive(Clone, Copy)]
+enum Step {
+    SkipNote,
+    SkipTap,
+    Pair,
+}
+
+impl Row {
+    /// The cost with the taps before `end`. The ones that are out of reach are left without a note.
+    fn cost(&self, end: usize) -> f64 {
+        let last = (end - self.first).min(self.costs.len() - 1);
+        self.costs[last] + (end - self.first - last) as f64 * SPARE_TAP
+    }
 }
 
 impl Context<'_> {
-    /// Pairs each miss with the closest tap that was probably meant for it.
-    fn match_presses(&self, missed: &[&Judgement]) -> Vec<Option<usize>> {
-        let presses = &self.sim.presses;
-        let mut pairs = Vec::new();
-        for (m, j) in missed.iter().enumerate() {
-            let note = self.map.objects[j.object].time;
-            let first = presses.partition_point(|p| p.time < note - self.rules.windows.meh);
-            for (p, press) in presses.iter().enumerate().skip(first) {
-                let distance = (press.time - note).abs();
-                if press.time > note + self.rules.windows.meh {
-                    break;
-                }
-                let available = match press.target {
-                    PressTarget::Judged(other) | PressTarget::Blocked(other) if other != j.object => {
-                        // Reached another note while tapping for this one.
-                        distance < (press.time - self.map.objects[other].time).abs()
-                    }
-                    _ => true,
-                };
-                if available {
-                    pairs.push((distance, m, p));
-                }
-            }
-        }
-        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
-
-        let mut result = vec![None; missed.len()];
-        let mut used = vec![false; presses.len()];
-        // A tap that caused the miss belongs to it, however far from the note it was.
-        for (m, j) in missed.iter().enumerate() {
-            if let Some(p) = j.press {
-                result[m] = Some(p);
-                used[p] = true;
-            }
-        }
-        for (_, m, p) in pairs {
-            if result[m].is_none() && !used[p] {
-                result[m] = Some(p);
-                used[p] = true;
-            }
-        }
-        result
+    /// Pairs the taps of the play with its notes, in order and as close as possible to the rhythm.
+    fn pair_taps(&self, judged: &[&Judgement]) -> Vec<Option<usize>> {
+        let mut notes = judged.to_vec();
+        notes.sort_by_key(|j| j.object);
+        let hits = notes.iter().filter(|j| j.outcome.is_hit());
+        let offsets: Vec<f64> = hits.filter_map(|j| Some(self.offset(j.object, j.press?))).collect();
+        // The first time only the habit of the player is known, and with it, the rhythm of each moment.
+        let habit = if offsets.len() >= 20 { median(offsets) } else { 0.0 };
+        let taps = self.pair_around(&notes, |_| habit);
+        self.pair_around(&notes, |i| self.rhythm(&taps, i).unwrap_or(habit))
     }
 
-    fn explain(&self, j: &Judgement, press: Option<usize>) -> Miss {
+    fn pair_around(&self, notes: &[&Judgement], rhythm: impl Fn(usize) -> f64) -> Vec<Option<usize>> {
+        let (presses, rate) = (&self.sim.presses, self.rules.rate);
+        let reach = self.rules.windows.meh + OUTSIDE * rate;
+        let mut rows = vec![Row { first: 0, costs: vec![0.0], steps: vec![Step::SkipTap] }];
+        for j in notes {
+            let (note, before) = (self.map.objects[j.object].time, &rows[rows.len() - 1]);
+            let expected = rhythm(j.object);
+            let first = presses.partition_point(|p| p.time < note - reach).max(before.first);
+            let end = presses.partition_point(|p| p.time <= note + reach).max(first);
+            let mut row = Row { first, costs: Vec::new(), steps: Vec::new() };
+            for tap in first..=end {
+                let mut best = (before.cost(tap) + NO_TAP, Step::SkipNote);
+                let mut consider = |cost: f64, step: Step| {
+                    if cost < best.0 {
+                        best = (cost, step);
+                    }
+                };
+                if let Some(p) = tap.checked_sub(1).filter(|p| *p >= first) {
+                    consider(row.costs[p - first] + SPARE_TAP, Step::SkipTap);
+                    if self.could_be_for(j.object, p) {
+                        let other = matches!(presses[p].target, PressTarget::Judged(o) if o != j.object);
+                        let error = (self.offset(j.object, p) - expected).abs();
+                        consider(before.cost(p) + error + if other { OTHER_NOTE } else { 0.0 }, Step::Pair);
+                    }
+                }
+                row.costs.push(best.0);
+                row.steps.push(best.1);
+            }
+            rows.push(row);
+        }
+
+        let mut taps = vec![None; self.map.objects.len()];
+        let (mut n, mut end) = (notes.len(), presses.len());
+        while n > 0 {
+            let row = &rows[n];
+            end = end.min(row.first + row.steps.len() - 1);
+            match row.steps[end - row.first] {
+                Step::SkipNote => n -= 1,
+                Step::SkipTap => end -= 1,
+                Step::Pair => {
+                    (n, end) = (n - 1, end - 1);
+                    taps[notes[n].object] = Some(end);
+                }
+            }
+        }
+        taps
+    }
+
+    /// Whether a tap close to a note may have been meant for it.
+    fn could_be_for(&self, i: usize, p: usize) -> bool {
+        let (press, meh) = (&self.sim.presses[p], self.rules.windows.meh);
+        let offset = press.time - self.map.objects[i].time;
+        let is_free = !matches!(press.target, PressTarget::Judged(_));
+        if offset < -meh {
+            is_free || press.target == PressTarget::Judged(i)
+        } else {
+            offset <= meh || is_free || self.is_inside(i, press.pos)
+        }
+    }
+
+    /// How late the player was tapping just before a note, or early if it is negative.
+    fn rhythm(&self, taps: &[Option<usize>], i: usize) -> Option<f64> {
+        let since = self.map.objects[i].time - RHYTHM_AGE * self.rules.rate;
+        let recent = (0..i).rev().take(RHYTHM * 2).take_while(|n| self.map.objects[*n].time > since);
+        let offsets: Vec<f64> = recent.filter_map(|n| Some(self.offset(n, taps[n]?))).take(RHYTHM).collect();
+        (offsets.len() >= RHYTHM / 2).then(|| median(offsets))
+    }
+
+    /// Real milliseconds from a note to a tap.
+    fn offset(&self, i: usize, p: usize) -> f64 {
+        (self.sim.presses[p].time - self.map.objects[i].time) / self.rules.rate
+    }
+
+    fn explain(&self, j: &Judgement) -> Miss {
         let i = j.object;
         let note = &self.map.objects[i];
+        // A tap that caused the miss belongs to it, whatever it was meant for.
+        let press = j.press.or(self.taps[i]);
         let (time, cursor) = match press {
             Some(p) => (self.sim.presses[p].time, self.sim.presses[p].pos),
             None => (note.time, self.replay.cursor_at(note.time).unwrap_or(note.pos)),
         };
         let aim = self.aim_error(i, cursor, time);
-        let mut press = press;
-        let cause = match press {
-            Some(p) => self.explain_tap(i, p, aim),
-            None if self.was_inside(i, note.time - self.rules.windows.meh, note.time + self.rules.windows.meh) => {
-                if self.stuck_key(i).is_some() {
-                    Cause::StuckKey
-                } else if let Some(late) = self.late_tap(i) {
-                    press = Some(late);
-                    Cause::LateTap
-                } else {
-                    Cause::NoTap
-                }
-            }
-            None => geometric_cause(aim),
+        let (cause, detail) = match press {
+            Some(p) if j.press.is_some() => (self.explain_bad_hit(i, p), None),
+            Some(p) => self.explain_tap(j, p, aim),
+            None if self.stuck_key(i).is_some() => (Cause::StuckKey, None),
+            None => (Cause::NoTap, None),
         };
-        let detail = self.detail(i, cause, press, aim);
+        let detail = detail.unwrap_or_else(|| self.detail(i, cause, press, aim));
         Miss { object: i, time: j.time, cause, press, cursor, aim, detail }
     }
 
@@ -310,8 +413,8 @@ impl Context<'_> {
             Cause::Overaim | Cause::Underaim | Cause::Sideways => {
                 Detail::Distance((aim.along.hypot(aim.across) - 1.0).max(0.0))
             }
-            Cause::EarlyAim => self.crossing(i, press, -STEP).map_or(Detail::Nothing, since),
-            Cause::LateAim => self.crossing(i, press, STEP).map_or(Detail::Nothing, since),
+            Cause::EarlyAim => self.crossing(i, press, -1.0).map_or(Detail::Nothing, since),
+            Cause::LateAim => self.crossing(i, press, 1.0).map_or(Detail::Nothing, since),
             Cause::EarlyTap | Cause::LateTap => since(note),
             Cause::ExtraTap => press.and_then(|p| p.checked_sub(1)).map_or(Detail::Nothing, |p| since(presses[p].time)),
             Cause::NoteLock => {
@@ -321,73 +424,180 @@ impl Context<'_> {
                 blocker.map_or(Detail::Nothing, Detail::Pending)
             }
             Cause::StuckKey => self.stuck_key(i).map_or(Detail::Nothing, Detail::Held),
-            Cause::NoTap => Detail::Nothing,
+            Cause::NoTap | Cause::Overlap => Detail::Nothing,
         }
     }
 
     /// When the cursor was on the note closest to the tap, looking back or ahead in small steps.
     fn crossing(&self, i: usize, press: Option<usize>, step: f64) -> Option<f64> {
         let tap = self.sim.presses[press?].time;
-        let steps = (AIM_TIMING * self.rules.rate / STEP).ceil() as usize;
-        let inside = |t: &f64| self.replay.cursor_at(*t).is_some_and(|c| self.is_inside(i, c));
-        (0..=steps).map(|n| tap + n as f64 * step).find(inside)
+        let steps = (AROUND_TAP * self.rules.rate).ceil() as usize;
+        (0..=steps).map(|n| tap + n as f64 * step).find(|t| self.is_on(i, *t))
     }
 
-    fn explain_tap(&self, i: usize, p: usize, aim: AimError) -> Cause {
-        let note = &self.map.objects[i];
-        let press = &self.sim.presses[p];
-        if press.target == PressTarget::Blocked(i) {
-            return Cause::NoteLock;
+    /// A tap that reached the note, but so far from its time that it was a miss.
+    fn explain_bad_hit(&self, i: usize, p: usize) -> Cause {
+        if self.sim.presses[p].time > self.map.objects[i].time {
+            Cause::LateTap
+        } else if self.taps[i] == Some(p) {
+            Cause::EarlyTap
+        } else {
+            Cause::ExtraTap
         }
-        if self.is_inside(i, press.pos) {
-            return if press.time > note.time {
-                Cause::LateTap
-            } else if self.is_extra_tap(i, p) {
-                Cause::ExtraTap
-            } else {
-                Cause::EarlyTap
+    }
+
+    fn explain_tap(&self, j: &Judgement, p: usize, aim: AimError) -> (Cause, Option<Detail>) {
+        let (i, press) = (j.object, &self.sim.presses[p]);
+        let (note, windows, rate) = (&self.map.objects[i], self.rules.windows, self.rules.rate);
+        if press.target == PressTarget::Blocked(i) {
+            return (Cause::NoteLock, None);
+        }
+        let mistimed = if press.time > note.time { Cause::LateTap } else { Cause::EarlyTap };
+        let is_inside = self.is_inside(i, press.pos);
+        if (press.time - note.time).abs() > windows.meh || (is_inside && j.time < press.time) {
+            return (mistimed, None);
+        }
+        if is_inside {
+            return match press.target {
+                PressTarget::Judged(taker) => self.explain_overlap(taker),
+                // It went to a slider that was still pending.
+                _ => (Cause::NoteLock, None),
             };
         }
 
-        let rate = self.rules.rate;
-        if self.was_inside(i, press.time, press.time + AIM_TIMING * rate) {
-            return Cause::LateAim;
+        let (previous, next) = self.neighbours(i);
+        let halfway = |other: usize| (self.map.objects[other].time + note.time) * 0.5;
+        let start = previous.map_or(f64::MIN, halfway);
+        let end = next.map_or(f64::MAX, halfway);
+
+        let closest = self.closest(i, press.time, start, end);
+        let depth = closest.distance(note.pos) / self.map.radius;
+        let grazed = depth > GRAZED;
+        let around = AROUND_TAP * rate;
+        let was_on = self.time_on(i, (press.time - around).max(start).min(press.time), press.time) >= STAY;
+        let will_be_on = self.time_on(i, press.time, (press.time + around).min(end).max(press.time)) >= STAY;
+        if was_on && will_be_on && !grazed {
+            return (geometric_cause(aim), None);
         }
-        if let Some(next) = self.map.objects.get(i + 1).filter(|n| !n.is_spinner())
-            && self.was_inside(i, press.time - AIM_TIMING * rate, press.time)
+        // Better aim would have been enough for this tap.
+        let aim_is_to_blame = grazed && press.pos.distance(closest) <= self.map.radius;
+        if !aim_is_to_blame
+            && (press.time - note.time).abs() > windows.great
+            && self.time_on(i, note.time - windows.great, note.time + windows.great) >= STAY
+            && self.is_on_time(i, start, end)
         {
-            let to_next = next.pos - note.pos;
-            let away = press.pos - note.pos;
-            let along = |direction: Option<Vec2>| away.dot(direction.unwrap_or_default()) / away.length();
-            // When both movements go about the same way, being ahead is plain overaim.
-            if to_next.length() > self.map.radius
-                && along(to_next.direction()) > 0.7
-                && along(to_next.direction()) > along(self.approach(i, press.time)) + 0.3
-            {
-                return Cause::EarlyAim;
-            }
+            return (mistimed, None);
         }
-        geometric_cause(aim)
+        if grazed && depth <= 1.0 {
+            return (geometric_cause(aim), None);
+        }
+        if will_be_on && !was_on {
+            let is_coming = self.is_approaching(i, press.time, previous);
+            return (if is_coming { Cause::LateAim } else { geometric_cause(aim) }, None);
+        }
+        if was_on && self.is_leaving(i, press, next) {
+            return (Cause::EarlyAim, None);
+        }
+        (geometric_cause(aim), None)
+    }
+
+    /// The tap was good, but it went to an earlier note that was still pending under the cursor. Each
+    /// note may have been hit with the tap of the next one, so the mistake is where that starts.
+    fn explain_overlap(&self, taker: usize) -> (Cause, Option<Detail>) {
+        let overlap = (Cause::Overlap, Some(Detail::Taken(taker)));
+        let mut first = taker;
+        while let Some(p) = self.taps[first]
+            && let PressTarget::Judged(earlier) = self.sim.presses[p].target
+            && earlier < first
+        {
+            first = earlier;
+        }
+        let Some(press) = self.taps[first] else { return overlap };
+        let (windows, rate) = (self.rules.windows, self.rules.rate);
+        let (great, by) = (windows.great / rate, self.offset(first, press));
+        let usual = self.rhythm(&self.taps, first).unwrap_or(0.0);
+        let mistimed = Some(Detail::Mistimed { object: first, press, by });
+        if by < -windows.meh / rate {
+            // So early that it was not for that note.
+            (Cause::NoTap, Some(Detail::Untapped(first)))
+        } else if by < -great && self.keeps_faster_rhythm(first, by - usual) {
+            (Cause::ExtraTap, mistimed)
+        } else if by.abs() > great && (by - usual) * by.signum() > great {
+            (if by < 0.0 { Cause::EarlyTap } else { Cause::LateTap }, mistimed)
+        } else {
+            overlap
+        }
+    }
+
+    /// Whether a tap this far from a note goes on with the notes before it, which were much closer
+    /// together, as if there was one more of them.
+    fn keeps_faster_rhythm(&self, i: usize, by: f64) -> bool {
+        let Some(previous) = self.neighbours(i).0 else { return false };
+        let Some(earlier) = self.neighbours(previous).0 else { return false };
+        let gap = |from: usize, to: usize| (self.map.objects[to].time - self.map.objects[from].time) / self.rules.rate;
+        let (before, now) = (gap(earlier, previous), gap(previous, i));
+        before < now * 0.6 && (by - (before - now)).abs() <= self.rules.windows.great / self.rules.rate
+    }
+
+    /// The closest notes before and after one that are not at the same time.
+    fn neighbours(&self, i: usize) -> (Option<usize>, Option<usize>) {
+        let objects = &self.map.objects;
+        let previous = (0..i).rev().find(|n| !objects[*n].is_spinner() && objects[*n].time < objects[i].time);
+        let next = (i + 1..objects.len()).find(|n| !objects[*n].is_spinner() && objects[*n].time > objects[i].time);
+        (previous, next)
+    }
+
+    fn cursor(&self, time: f64) -> Vec2 {
+        self.replay.cursor_at(time).unwrap_or(Vec2::ZERO)
     }
 
     fn is_inside(&self, i: usize, cursor: Vec2) -> bool {
         cursor.distance(self.map.objects[i].pos) <= self.map.radius
     }
 
-    fn was_inside(&self, i: usize, from: f64, to: f64) -> bool {
-        let steps = ((to - from) / STEP).ceil().max(0.0) as usize;
-        (0..=steps).any(|s| {
-            let time = (from + s as f64 * STEP).min(to);
-            self.replay.cursor_at(time).is_some_and(|c| self.is_inside(i, c))
-        })
+    fn is_on(&self, i: usize, time: f64) -> bool {
+        self.is_inside(i, self.cursor(time))
     }
 
-    /// Whether this tap came much sooner after the previous one than the notes are apart.
-    fn is_extra_tap(&self, i: usize, p: usize) -> bool {
-        let Some(previous) = p.checked_sub(1).map(|p| &self.sim.presses[p]) else { return false };
-        let PressTarget::Judged(other) = previous.target else { return false };
-        let gap = self.map.objects[i].time - self.map.objects[other].time;
-        other < i && self.sim.presses[p].time - previous.time < gap * 0.5
+    /// Real milliseconds that the cursor spent on a note.
+    fn time_on(&self, i: usize, from: f64, to: f64) -> f64 {
+        each_millisecond(from, to).filter(|t| self.is_on(i, *t)).count() as f64 / self.rules.rate
+    }
+
+    /// Where the cursor was closest to the centre of a note while aiming at it.
+    fn closest(&self, i: usize, tap: f64, start: f64, end: f64) -> Vec2 {
+        let (note, attempt) = (&self.map.objects[i], ATTEMPT * self.rules.rate);
+        let from = start.max(tap.min(note.time) - attempt);
+        let to = end.min(tap.max(note.time) + attempt);
+        let positions = each_millisecond(from, to).map(|t| self.cursor(t));
+        positions.min_by(|a, b| a.distance(note.pos).total_cmp(&b.distance(note.pos))).unwrap_or(note.pos)
+    }
+
+    /// Whether the cursor was on a note, and not on the way to another one, when a 300 was possible.
+    fn is_on_time(&self, i: usize, start: f64, end: f64) -> bool {
+        let (note, great) = (self.map.objects[i].time, self.rules.windows.great);
+        each_millisecond(start.max(note - great), end.min(note + great)).any(|t| self.is_on(i, t))
+    }
+
+    /// Whether the cursor was still moving towards a note, at half the speed that it needed or more.
+    fn is_approaching(&self, i: usize, time: f64, previous: Option<usize>) -> bool {
+        let (note, rate) = (&self.map.objects[i], self.rules.rate);
+        let distance = |t: f64| self.cursor(t).distance(note.pos) as f64;
+        let speed = (distance(time - 8.0 * rate) - distance(time + 8.0 * rate)) / 16.0;
+        let needed = previous
+            .map(|p| &self.map.objects[p])
+            .map_or(0.0, |p| p.end_pos().distance(note.pos) as f64 / ((note.time - p.time) / rate).max(1.0));
+        speed >= needed * 0.5
+    }
+
+    /// Whether the cursor was off a note because it was going to the next one. When both movements go
+    /// about the same way, being ahead is plain overaim.
+    fn is_leaving(&self, i: usize, press: &Press, next: Option<usize>) -> bool {
+        let note = &self.map.objects[i];
+        let away = (press.pos - note.pos).direction().unwrap_or_default();
+        let along = |direction: Option<Vec2>| direction.map_or(0.0, |d| d.dot(away));
+        let to_next = along(next.and_then(|n| (self.map.objects[n].pos - note.pos).direction()));
+        to_next > 0.7 && to_next > along(self.approach(i, press.time)) + 0.3
     }
 
     /// The key pressed for something earlier that stayed down for as long as this note could be hit.
@@ -402,17 +612,6 @@ impl Context<'_> {
             return None;
         }
         self.sim.presses.iter().take_while(|p| p.time < from).position(held)
-    }
-
-    fn late_tap(&self, i: usize) -> Option<usize> {
-        let closed = self.map.objects[i].time + self.rules.windows.meh;
-        let presses = &self.sim.presses;
-        let first = presses.partition_point(|p| p.time <= closed);
-        presses[first..]
-            .iter()
-            .take_while(|p| p.time <= closed + LATE_TAP * self.rules.rate)
-            .position(|p| !matches!(p.target, PressTarget::Judged(_)) && self.is_inside(i, p.pos))
-            .map(|p| first + p)
     }
 
     fn aim_error(&self, i: usize, cursor: Vec2, time: f64) -> AimError {
@@ -441,6 +640,15 @@ impl Context<'_> {
         let now = self.replay.cursor_at(time)?;
         if before.distance(now) > 1.0 { (now - before).direction() } else { None }
     }
+}
+
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values[values.len() / 2]
+}
+
+fn each_millisecond(from: f64, to: f64) -> impl Iterator<Item = f64> {
+    (0..=(to - from).max(0.0) as usize).map(move |n| from + n as f64)
 }
 
 fn is_circle(object: &HitObject) -> bool {
@@ -662,7 +870,13 @@ mod tests {
             [(1, Cause::LateTap)]
         );
         assert_eq!(
-            on_note(&[(1140.0, false, false), (1145.0, false, true), (1165.0, false, false)]),
+            on_note(&[
+                (1140.0, false, false),
+                (1145.0, false, true),
+                (1165.0, false, false),
+                (1300.0, false, true),
+                (1350.0, false, false),
+            ]),
             [(1, Cause::ExtraTap)]
         );
         // Far enough from the previous tap, and more than the last window before the note.
@@ -676,6 +890,83 @@ mod tests {
             (1900.0, 300.0, 300.0, false, false),
         ]);
         assert_eq!(early, [(1, Cause::EarlyTap)]);
+    }
+
+    #[test]
+    fn a_note_without_a_tap_is_no_tap_wherever_the_cursor_is() {
+        assert_eq!(middle(&[(1300.0, 200.0, 100.0, false, false)]), [(1, Cause::NoTap)]);
+    }
+
+    #[test]
+    fn with_the_cursor_there_on_time_the_tap_is_to_blame() {
+        let found = middle(&[
+            (1280.0, 300.0, 100.0, false, false),
+            (1330.0, 300.0, 100.0, false, false),
+            (1350.0, 300.0, 150.0, false, false),
+            (1370.0, 300.0, 200.0, false, true),
+            (1390.0, 300.0, 250.0, false, false),
+        ]);
+        assert_eq!(found, [(1, Cause::LateTap)]);
+    }
+
+    #[test]
+    fn grazing_a_note_is_bad_aim_if_the_tap_was_good_enough() {
+        // It gets as close as 0.9 radii, and the tap is 60 ms late.
+        let found = middle(&[
+            (1290.0, 230.0, 100.0, false, false),
+            (1300.0, 267.2, 100.0, false, false),
+            (1320.0, 267.2, 100.0, false, false),
+            (1340.0, 255.0, 100.0, false, false),
+            (1360.0, 255.0, 100.0, false, true),
+            (1400.0, 255.0, 100.0, false, false),
+        ]);
+        assert_eq!(found, [(1, Cause::Underaim)]);
+    }
+
+    /// A stream of notes every 100 ms that almost touch, and a tap for each one. These are its offsets.
+    fn stream(offsets: &[Option<f64>]) -> Vec<(String, String)> {
+        let times: Vec<f64> = (0..offsets.len()).map(|n| 1000.0 + n as f64 * 100.0).collect();
+        timed_stream(&times, offsets)
+    }
+
+    fn timed_stream(times: &[f64], offsets: &[Option<f64>]) -> Vec<(String, String)> {
+        let (head, _) = MAP.split_once("100,100,1000").unwrap();
+        let x = |n: usize| 100.0 + n as f32 * 10.0;
+        let mut map = head.replace("OverallDifficulty:5", "OverallDifficulty:8");
+        let mut frames = vec![(0.0, 100.0, 100.0, false, false)];
+        for (n, (time, offset)) in times.iter().zip(offsets).enumerate() {
+            map += &format!("{},100,{time},{},0,0:0:0:0:\n", x(n), if n == 0 { 5 } else { 1 });
+            if let Some(offset) = offset {
+                let (left, tap) = (n % 2 == 0, time + offset);
+                // The first ones of a mistake are made before the cursor gets to the stream.
+                let y = if *offset <= -40.0 { 20.0 } else { 100.0 };
+                frames.extend([(tap, x(n), y, left, !left), (tap + 30.0, x(n), y, false, false)]);
+            }
+        }
+        frames.push((times[times.len() - 1] + 500.0, x(times.len() - 1), 100.0, false, false));
+        let parsed = Playable::new(&Beatmap::parse(map.as_bytes()).unwrap(), &Mods::default());
+        let replay = replay(&frames, Mods::default());
+        let rules = Rules::under(Ruleset::Lazer, &parsed, &replay.mods, &replay);
+        let sim = simulate(&parsed, &replay, rules);
+        let misses = Analysis::new(&parsed, &replay, &sim, &rules).misses;
+        misses.iter().map(|m| (m.cause.label().into(), m.sentence(&parsed, &sim, &rules))).collect()
+    }
+
+    #[test]
+    fn taps_taken_by_earlier_notes_are_explained_by_what_started_it() {
+        let good = Some(0.0);
+        assert_eq!(stream(&[good; 8]), []);
+        let say = |found: Vec<(String, String)>, label: &str, sentence: &str| {
+            assert_eq!(found, [(label.to_owned(), sentence.to_owned())]);
+        };
+        // Each note is hit with the tap of the next one, and the last one is left without any.
+        say(stream(&[good, good, good, good, good, None, good, good]), "overlap", "note 7 took the tap");
+        let early = [good, good, good, good, good, Some(-45.0), good, good];
+        say(stream(&early), "early tap", "note 6 was tapped 45 ms early");
+        // A triple where there were only two notes.
+        let times = [1000.0, 1100.0, 1200.0, 1300.0, 1400.0, 1600.0, 1700.0, 1800.0];
+        let triple = [good, good, good, good, good, Some(-95.0), good, good];
+        say(timed_stream(&times, &triple), "extra tap", "note 6 was tapped 95 ms early");
     }
 
     #[test]
