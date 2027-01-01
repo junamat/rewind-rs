@@ -181,7 +181,7 @@ pub struct Simulation {
     pub tracking: Vec<Vec<(f64, bool)>>,
     /// Every full turn completed on a spinner, as `(time, object)`.
     pub spins: Vec<(f64, usize)>,
-    /// Objects from this one on were never reached because the replay ends earlier.
+    /// Objects from this one on were never reached because the play ends earlier.
     pub reached: usize,
 }
 
@@ -192,6 +192,15 @@ impl Simulation {
             self.judgements.iter().filter(|j| j.outcome == Outcome::Miss).map(|j| j.object).collect();
         let is_break = |j: &Judgement| j.outcome == Outcome::TickMiss && settled.insert(j.object);
         self.judgements.iter().map(is_break).enumerate().filter(|(_, b)| *b).map(|(i, _)| i).collect()
+    }
+
+    /// Forgets what happened after the results that the game counted. osu!lazer keeps recording for a
+    /// moment after a play is failed, when nothing can be hit anymore.
+    fn stop_after(&mut self, results: usize) {
+        let extra = self.judgements.iter().enumerate().filter(|(_, j)| j.is_basic()).nth(results);
+        let Some((first, _)) = extra else { return };
+        let unreached = self.judgements.drain(first..).filter(|j| j.is_basic()).map(|j| j.object).min();
+        self.reached = self.reached.min(unreached.unwrap_or(self.reached));
     }
 }
 
@@ -297,7 +306,12 @@ pub fn simulate(map: &Playable, replay: &Replay, rules: Rules) -> Simulation {
         out: Simulation { tracking: vec![Vec::new(); map.objects.len()], ..Default::default() },
     };
     engine.run(&replay.frames);
-    engine.out
+    let mut out = engine.out;
+    let counted: i64 = ["great", "ok", "meh", "miss"].iter().map(|name| replay.count(name)).sum();
+    if replay.is_lazer() && counted > 0 {
+        out.stop_after(counted as usize);
+    }
+    out
 }
 
 impl Engine<'_> {

@@ -590,6 +590,21 @@ mod tests {
     }
 
     #[test]
+    fn nothing_counts_after_the_play_is_failed() {
+        let map = Playable::new(&Beatmap::parse(MAP.as_bytes()).unwrap(), &Mods::default());
+        let still = [(0.0, 0.0, 0.0, false, false), (1900.0, 0.0, 0.0, false, false)];
+        let mut replay = replay(&still, Mods::default());
+        let missed = |replay: &Replay| {
+            let rules = Rules::new(&map, &replay.mods, replay);
+            let sim = simulate(&map, replay, rules);
+            (Analysis::new(&map, replay, &sim, &rules).misses.len(), sim.reached)
+        };
+        assert_eq!(missed(&replay), (3, 3));
+        replay.statistics.insert("miss".into(), 2);
+        assert_eq!(missed(&replay), (2, 2));
+    }
+
+    #[test]
     fn a_clean_play_has_no_misses() {
         assert_eq!(tap_at(300.0, 100.0), []);
     }
