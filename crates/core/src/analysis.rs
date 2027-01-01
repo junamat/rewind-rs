@@ -32,6 +32,11 @@ const AROUND_TAP: f64 = 50.0;
 const ATTEMPT: f64 = 100.0;
 /// How far back to look when the direction has to come from the movement of the cursor.
 const MOVEMENT: f64 = 40.0;
+/// How long before a tap the cursor may have landed on the note that it bounced off.
+const LANDED: f64 = 120.0;
+/// The notes that a jump leads to are this close in time, and this close in circle radii.
+const GROUP: f64 = 500.0;
+const STACKED: f32 = 0.7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Cause {
@@ -45,6 +50,8 @@ pub enum Cause {
     EarlyAim,
     /// The cursor was still on its way to the note.
     LateAim,
+    /// The cursor landed on the note, bounced out of it and came back, with the tap while it was out.
+    Rebound,
     /// No key was pressed for the note.
     NoTap,
     EarlyTap,
@@ -58,12 +65,13 @@ pub enum Cause {
 }
 
 impl Cause {
-    pub const ALL: [Cause; 11] = [
+    pub const ALL: [Cause; 12] = [
         Cause::Overaim,
         Cause::Underaim,
         Cause::Sideways,
         Cause::EarlyAim,
         Cause::LateAim,
+        Cause::Rebound,
         Cause::NoTap,
         Cause::EarlyTap,
         Cause::LateTap,
@@ -79,6 +87,7 @@ impl Cause {
             Cause::Sideways => "sideways",
             Cause::EarlyAim => "early aim",
             Cause::LateAim => "late aim",
+            Cause::Rebound => "rebound",
             Cause::NoTap => "no tap",
             Cause::EarlyTap => "early tap",
             Cause::LateTap => "late tap",
@@ -89,7 +98,10 @@ impl Cause {
     }
 
     pub fn is_aim(self) -> bool {
-        matches!(self, Cause::Overaim | Cause::Underaim | Cause::Sideways | Cause::EarlyAim | Cause::LateAim)
+        matches!(
+            self,
+            Cause::Overaim | Cause::Underaim | Cause::Sideways | Cause::EarlyAim | Cause::LateAim | Cause::Rebound
+        )
     }
 }
 
@@ -151,6 +163,7 @@ impl Miss {
         match (self.cause, self.detail) {
             (Cause::Overaim, Detail::Distance(d)) => format!("{:.0}% past the edge", d * 100.0),
             (Cause::Underaim, Detail::Distance(d)) => format!("{:.0}% short of the edge", d * 100.0),
+            (Cause::Rebound, Detail::Distance(_)) => format!("bounced off note {}", number(self.object)),
             (_, Detail::Distance(d)) => format!("{:.0}% to the side", d * 100.0),
             (Cause::EarlyAim, Detail::Time(t)) => format!("left {t:.0} ms before the tap"),
             (Cause::LateAim, Detail::Time(t)) => format!("arrived {t:.0} ms after the tap"),
@@ -174,6 +187,7 @@ impl Miss {
                     Cause::Sideways => format!("went to the side of note {note}"),
                     Cause::EarlyAim => format!("left note {note} before its tap"),
                     Cause::LateAim => format!("got to note {note} after its tap"),
+                    Cause::Rebound => format!("bounced off note {note}"),
                     _ => format!("note {note} was blocked"),
                 }
             }
@@ -426,7 +440,7 @@ impl Context<'_> {
         let rate = self.rules.rate;
         let since = |from: f64| press.map_or(Detail::Nothing, |p| Detail::Time((presses[p].time - from).abs() / rate));
         match cause {
-            Cause::Overaim | Cause::Underaim | Cause::Sideways => {
+            Cause::Overaim | Cause::Underaim | Cause::Sideways | Cause::Rebound => {
                 Detail::Distance((aim.along.hypot(aim.across) - 1.0).max(0.0))
             }
             Cause::EarlyAim => self.crossing(i, press, -1.0).map_or(Detail::Nothing, since),
@@ -483,6 +497,9 @@ impl Context<'_> {
 
     /// A tap for a note with the cursor off it. Either of them could be to blame.
     fn explain_outside(&self, i: usize, p: usize) -> Cause {
+        if self.is_rebound(i, p) {
+            return Cause::Rebound;
+        }
         let press = &self.sim.presses[p];
         let (note, windows, rate) = (&self.map.objects[i], self.rules.windows, self.rules.rate);
         let aim = self.aim_error(i, press.pos, press.time);
@@ -526,6 +543,40 @@ impl Context<'_> {
         geometric_cause(aim)
     }
 
+    /// Whether the cursor was out of a note at its tap only because it bounced off it.
+    fn is_rebound(&self, i: usize, p: usize) -> bool {
+        let (press, rate) = (&self.sim.presses[p], self.rules.rate);
+        if self.is_inside(i, press.pos) || (press.time - self.map.objects[i].time).abs() > self.rules.windows.meh {
+            return false;
+        }
+        let Some(since) = self.could_land(i, press.pos) else { return false };
+        let landed = self.time_on(i, since.max(press.time - LANDED * rate), press.time) >= STAY;
+        landed && self.time_on(i, press.time, press.time + AROUND_TAP * rate) >= STAY
+    }
+
+    /// Since when the cursor could be landing on a note to bounce off it towards `out`. Without a stop
+    /// there is nothing to bounce off: wiggles, streams and curved sliders are played in one movement.
+    fn could_land(&self, i: usize, out: Vec2) -> Option<f64> {
+        let (note, earlier) = (&self.map.objects[i], &self.map.objects[..i]);
+        let (radius, rate) = (self.map.radius, self.rules.rate);
+        let previous = earlier.last()?;
+        if let Some(slider) = previous.slider() {
+            let reach = (1..=20).map(|n| slider.path.position_at(n as f64 / 20.0).length()).fold(0.0, f32::max);
+            let is_straight = slider.path.distance() as f32 <= reach * 1.15;
+            let has_stop = reach < radius || is_straight && note.time - previous.time >= 100.0 * rate;
+            return (has_stop && previous.end_pos().distance(note.pos) <= radius).then_some(previous.time);
+        }
+        // The jump that led to this note and the ones stacked with it.
+        let mut recent = earlier.iter().rev().take_while(|o| !o.is_spinner() && o.time > note.time - GROUP * rate);
+        let stacked = recent.position(|o| o.end_pos().distance(note.pos) > radius * STACKED)?;
+        let from = earlier[i - 1 - stacked].end_pos();
+        if stacked == 0 || from.distance(note.pos) <= radius * 2.0 {
+            return None;
+        }
+        let goes_back = (out - note.pos).direction()?.dot((note.pos - from).direction()?) <= -0.5;
+        goes_back.then_some(earlier[i - stacked].time - 60.0 * rate)
+    }
+
     /// The tap was good, but it went to an earlier note that was still pending under the cursor. Each
     /// note may have been hit with the tap of the next one, so the mistake is where that starts.
     fn explain_taken(&self, taker: usize) -> (Cause, Option<Detail>) {
@@ -544,7 +595,9 @@ impl Context<'_> {
         let (great, by) = (windows.great / rate, self.offset(first, press));
         let usual = self.rhythm(&self.taps, first).unwrap_or(0.0);
         let mistimed = if by < 0.0 { Cause::EarlyTap } else { Cause::LateTap };
-        let cause = if by < -windows.meh / rate {
+        let cause = if self.is_rebound(first, press) {
+            Cause::Rebound
+        } else if by < -windows.meh / rate {
             // So early that it was not for that note.
             return untapped;
         } else if by.abs() > great && (by - usual) * by.signum() > great {
@@ -999,6 +1052,79 @@ mod tests {
             (1900.0, 300.0, 300.0, false, false),
         ];
         assert_eq!(causes(&frames), [(1, Cause::StuckKey)]);
+    }
+
+    /// The causes on a map with the objects of `MAP` replaced by these lines.
+    fn causes_with(objects: &str, frames: &[(f64, f32, f32, bool, bool)]) -> Vec<(usize, Cause)> {
+        let (head, _) = MAP.split_once("100,100,1000").unwrap();
+        causes_on(&format!("{head}{objects}"), frames, Mods::default())
+    }
+
+    /// Jumps to (300,100) for 1300, leaves through `out` and is back just after the tap for 1400 there.
+    fn bounce(out: f32) -> Vec<(f64, f32, f32, bool, bool)> {
+        vec![
+            (0.0, 100.0, 100.0, false, false),
+            (1000.0, 100.0, 100.0, true, false),
+            (1050.0, 100.0, 100.0, false, false),
+            (1290.0, 300.0, 100.0, false, false),
+            (1300.0, 300.0, 100.0, false, true),
+            (1340.0, 300.0, 100.0, false, false),
+            (1390.0, out, 100.0, false, false),
+            (1400.0, out, 100.0, true, false),
+            (1420.0, 300.0, 100.0, false, false),
+            (2400.0, 300.0, 100.0, false, false),
+        ]
+    }
+
+    #[test]
+    fn bouncing_off_stacked_notes_is_a_rebound() {
+        let double = "100,100,1000,5,0\n300,100,1300,1,0\n300,100,1400,1,0\n";
+        assert_eq!(causes_with(double, &bounce(255.0)), [(2, Cause::Rebound)]);
+        // Not when it leaves on the other side, or when the notes are only close, as in a wiggle or a stream.
+        assert_eq!(causes_with(double, &bounce(345.0)), [(2, Cause::Overaim)]);
+        let wiggle = "100,100,1000,5,0\n330,100,1300,1,0\n300,100,1400,1,0\n";
+        assert_eq!(causes_with(wiggle, &bounce(255.0)), [(2, Cause::Overaim)]);
+        let stream = "240,100,1200,5,0\n270,100,1300,1,0\n300,100,1400,1,0\n";
+        assert!(causes_with(stream, &bounce(255.0)).contains(&(2, Cause::Underaim)));
+    }
+
+    #[test]
+    fn a_rebound_that_starts_a_chain_explains_the_rest() {
+        // The tap for the third note of the stack goes to the one that was missed.
+        let (head, _) = MAP.split_once("100,100,1000").unwrap();
+        let triple = "100,100,1000,5,0\n300,100,1300,1,0\n300,100,1400,1,0\n300,100,1500,1,0\n";
+        let mut frames = bounce(255.0);
+        let note = |found: &str, figure: &str| [(found.to_owned(), figure.to_owned())];
+        let lone = triple.replace("300,100,1500,1,0\n", "");
+        let said = sentences(Ruleset::Lazer, &format!("{head}{lone}"), &frames);
+        assert_eq!(said, note("bounced off note 3", "23%"));
+        frames.splice(9..9, [(1500.0, 300.0, 100.0, false, true), (1550.0, 300.0, 100.0, false, false)]);
+        assert_eq!(causes_with(triple, &frames), [(3, Cause::Rebound)]);
+        let said = sentences(Ruleset::Lazer, &format!("{head}{triple}"), &frames);
+        assert_eq!(said, note("bounced off note 3", "note 3"));
+    }
+
+    #[test]
+    fn bouncing_at_the_end_of_a_slider_needs_a_stop() {
+        // A slider from (200,100) that ends where the note for 1400 is, left and entered again.
+        let run = |slider: &str, start: f64| {
+            let objects = format!("200,100,{start},6,0,{slider}\n300,100,1400,1,0\n");
+            let frames = [
+                (0.0, 200.0, 100.0, false, false),
+                (start, 200.0, 100.0, true, false),
+                (1350.0, 300.0, 100.0, true, false),
+                (1375.0, 300.0, 100.0, false, false),
+                (1395.0, 345.0, 100.0, false, false),
+                (1400.0, 345.0, 100.0, false, true),
+                (1420.0, 300.0, 100.0, false, false),
+                (2400.0, 300.0, 100.0, false, false),
+            ];
+            causes_with(&objects, &frames)
+        };
+        assert_eq!(run("L|300:100,1,100", 1150.0), [(1, Cause::Rebound)]);
+        // A kick slider and a curved one are left in flow.
+        assert_eq!(run("L|300:100,1,100", 1310.0), [(1, Cause::Overaim)]);
+        assert_eq!(run("P|250:150|300:100,1,157", 1100.0), [(1, Cause::Overaim)]);
     }
 
     #[test]
