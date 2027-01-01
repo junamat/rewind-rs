@@ -23,6 +23,8 @@ A replay analyzer for osu!standard that tells you **why** you missed. It is a re
   | rebound | landed on it and bounced out | stuck key | a key was still held from before |
   | wrong note | tapped a later one and came back | | |
 
+  In a stream, unless you stop at each note, early aim is called overaim and late aim is called underaim.
+
 - Opens with your last play, and keeps every other one in a library that you can search, filter and sort,
   with a silent preview of the selected play, its misses and their causes at a glance.
 - Judges the same replay with the rules of osu!stable or osu!lazer, starting with those of the client

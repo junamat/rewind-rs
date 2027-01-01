@@ -10,6 +10,7 @@ use crate::math::Vec2;
 use crate::playable::{HitObject, Playable};
 use crate::replay::Replay;
 use crate::sim::{Judgement, Outcome, Part, Press, PressTarget, Rules, Side, Simulation};
+use std::ops::Range;
 
 /// The cost of leaving a note without a tap, or a tap without a note, when they are paired. Like the
 /// rest of the times here, in real milliseconds.
@@ -41,6 +42,13 @@ const STACKED: f32 = 0.7;
 /// note is less than `AHEAD` after it.
 const TOO_SOON: f64 = 30.0;
 const AHEAD: f64 = 700.0;
+/// The cursor goes through a note without stopping if it keeps this much of the speed it has around it.
+/// In real plays, about 95% of the notes in spaced streams are above this and 90% or more of the jumps below.
+const FLOW: f32 = 0.4;
+/// A stream has at least this many notes.
+const STREAM: usize = 5;
+/// The map goes on ahead with turns of up to these degrees. Squares turn by 90, and not all of them are exact.
+const TURN: f32 = 100.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Cause {
@@ -50,9 +58,9 @@ pub enum Cause {
     Underaim,
     /// The cursor was off to one side of the movement.
     Sideways,
-    /// The cursor had already left for the next note.
+    /// The cursor had already left for the next note. Flowing through a stream it is overaim.
     EarlyAim,
-    /// The cursor was still on its way to the note.
+    /// The cursor was still on its way to the note. Flowing through a stream it is underaim.
     LateAim,
     /// The cursor landed on the note, bounced out of it and came back, with the tap while it was out.
     Rebound,
@@ -623,13 +631,78 @@ impl Context<'_> {
             return geometric_cause(aim);
         }
         if will_be_on && !was_on {
-            let is_coming = self.is_approaching(i, press.time, previous);
-            return if is_coming { Cause::LateAim } else { geometric_cause(aim) };
+            return match self.is_approaching(i, press.time, previous) {
+                true if self.flows_to(i) => Cause::Underaim,
+                true => Cause::LateAim,
+                false => geometric_cause(aim),
+            };
         }
         if was_on && self.is_leaving(i, press, next) {
-            return Cause::EarlyAim;
+            return if self.flows_from(i) { Cause::Overaim } else { Cause::EarlyAim };
         }
         geometric_cause(aim)
+    }
+
+    /// Whether the flow of a stream led the cursor to a note. Being late is then the same as stopping short.
+    fn flows_to(&self, i: usize) -> bool {
+        self.stream(i).is_some_and(|s| s.start < i)
+    }
+
+    /// Whether the flow of a stream leads on from a note. Being early is then the same as going too far.
+    fn flows_from(&self, i: usize) -> bool {
+        self.stream(i).is_some_and(|s| s.start < i && i + 1 < s.end)
+    }
+
+    /// The notes of the stream that a note belongs to, if the player flowed through it.
+    fn stream(&self, i: usize) -> Option<Range<usize>> {
+        let objects = &self.map.objects;
+        let gap = |n: usize| objects[n + 1].time - objects[n].time;
+        // Only its last note can be a slider.
+        let is_linked = |n: usize| is_circle(&objects[n]) && !objects[n + 1].is_spinner() && gap(n) > 0.0;
+        let run = |rhythm: f64| {
+            let follows = |n: &usize| is_linked(*n) && (gap(*n) - rhythm).abs() <= rhythm * 0.1;
+            let start = i - (0..i).rev().take_while(follows).count();
+            let end = i + 1 + (i..objects.len() - 1).take_while(follows).count();
+            Some(start..end).filter(|run| run.len() >= STREAM && self.is_stream(run))
+        };
+        // At a change of rhythm, the stream that leads to the note comes first.
+        let before = i.checked_sub(1).and_then(|n| run(gap(n)));
+        before.or_else(|| (i + 1 < objects.len()).then(|| run(gap(i))).flatten())
+    }
+
+    /// Whether notes with the same rhythm are a stream and not jumps. Neither their speed nor their spacing
+    /// tell them apart, and the tempo of the map may be half or double. But in most of a stream the map goes
+    /// on ahead, the player alternates the keys and the cursor does not stop at the notes.
+    fn is_stream(&self, run: &Range<usize>) -> bool {
+        let objects = &self.map.objects;
+        let way = |n: usize| (objects[n + 1].pos - objects[n].pos).direction();
+        let goes_on = |n: &usize| Some(way(n - 1)?.dot(way(*n)?) > TURN.to_radians().cos());
+        let inner = run.start + 1..run.end - 1;
+        let ahead = inner.clone().filter(|n| goes_on(n) == Some(true)).count();
+        let side = |n: usize| self.taps[n].map(|p| self.sim.presses[p].side);
+        let pairs = (run.start..run.end - 1).filter_map(|n| Some(side(n)? != side(n + 1)?));
+        let (alternated, repeated): (Vec<bool>, Vec<bool>) = pairs.partition(|changes| *changes);
+        ahead * 2 > inner.len()
+            && alternated.len() > repeated.len()
+            && inner.clone().filter(|n| self.goes_through(*n)).count() * 2 > inner.len()
+    }
+
+    /// Whether the cursor went by a note, between the ones before and after it, without stopping there.
+    fn goes_through(&self, i: usize) -> bool {
+        let [previous, note, next] = [i - 1, i, i + 1].map(|n| self.map.objects[n].time);
+        let step = 4.0 * self.rules.rate;
+        let count = ((next - previous) / step) as usize;
+        let time = |n: usize| previous + n as f64 * step;
+        let speed = |t: f64| self.cursor(t - 2.0 * step).distance(self.cursor(t + 2.0 * step));
+        let speeds: Vec<f32> = (0..=count).map(|n| speed(time(n))).collect();
+        let fastest = |speeds: &[f32]| speeds.iter().copied().fold(0.0, f32::max);
+        let (start, end) = ((previous + note) * 0.5, (note + next) * 0.5);
+        // A stop is slower than the movement at both sides of it. Being slower only than one is a change of
+        // spacing.
+        (0..=count).filter(|n| (start..=end).contains(&time(*n))).all(|n| {
+            let around = fastest(&speeds[..=n]).min(fastest(&speeds[n..]));
+            around > 0.0 && speeds[n] >= around * FLOW
+        })
     }
 
     /// Whether the cursor was out of a note at its tap only because it bounced off it.
@@ -1020,6 +1093,64 @@ mod tests {
             (1460.0, 300.0, 100.0, false, false),
         ]);
         assert_eq!(arrived_late, [(1, Cause::LateAim)]);
+    }
+
+    /// The cause of the miss at the note `missed` of `count`, 60 px and 100 ms apart. The map goes in each of
+    /// the `headings`, in degrees, over and over. The cursor spends `travel` of the time between two notes
+    /// moving, and gets to the missed one `delay` notes late.
+    fn aimed_with(
+        (missed, count): (usize, usize),
+        headings: &[f32],
+        alternate: bool,
+        travel: f64,
+        delay: f64,
+    ) -> Option<Cause> {
+        let mut notes = vec![vec2(40.0, 100.0)];
+        for n in 1..count {
+            let angle = headings[(n - 1) % headings.len()].to_radians();
+            notes.push(notes[n - 1] + vec2(angle.cos(), angle.sin()) * 60.0);
+        }
+        let mut objects = String::new();
+        for (n, note) in notes.iter().enumerate() {
+            objects += &format!("{},{},{},{},0\n", note.x, note.y, 1000 + n * 100, if n == 0 { 5 } else { 1 });
+        }
+        let cursor = |t: f64| {
+            let late = delay * (1.0 - (t - missed as f64).abs() / 1.5).max(0.0);
+            let t = (t - late).clamp(0.0, count as f64 - 1.001);
+            let part = (1.0 - (1.0 - t.fract()) / travel).max(0.0);
+            notes[t as usize].lerp(notes[t as usize + 1], part as f32)
+        };
+        let mut frames = vec![(0.0, 40.0, 100.0, false, false)];
+        for t in (900..1000 + count as i32 * 100).step_by(5) {
+            let (pos, tap) = (cursor((t as f64 - 1000.0) / 100.0), (t - 1000) / 100);
+            let (down, left) = (t >= 1000 && t % 100 < 40, !alternate || tap % 2 == 0);
+            frames.push((t as f64, pos.x, pos.y, down && left, down && !left));
+        }
+        let end = notes[count - 1];
+        frames.push((1700.0 + count as f64 * 100.0, end.x, end.y, false, false));
+        causes_with(&objects, &frames).into_iter().find(|(n, _)| *n == missed).map(|(_, cause)| cause)
+    }
+
+    #[test]
+    fn flowing_through_a_stream_early_and_late_aim_are_overaim_and_underaim() {
+        let (wavy, zigzag) = ([0.0, 30.0], [0.0, 120.0]);
+        assert_eq!(aimed_with((3, 7), &wavy, true, 1.0, 0.7), Some(Cause::Underaim));
+        assert_eq!(aimed_with((3, 7), &[0.0, 75.0], true, 1.0, -0.7), Some(Cause::Overaim));
+        // Also at its last note, and at a corner of a square one.
+        assert_eq!(aimed_with((6, 7), &wavy, true, 1.0, 0.7), Some(Cause::Underaim));
+        let corner = [0.0, 0.0, 0.0, 110.0, 110.0, 110.0];
+        assert_eq!(aimed_with((3, 7), &corner, true, 1.0, 0.7), Some(Cause::Underaim));
+        // With a note only at each corner, a square is one and a triangle is not.
+        let (square, triangle) = ([0.0, 90.0, 180.0, 270.0], [0.0, 120.0, 240.0]);
+        assert_eq!(aimed_with((3, 7), &square, true, 1.0, 0.7), Some(Cause::Underaim));
+        assert_eq!(aimed_with((3, 7), &triangle, true, 1.0, 0.7), Some(Cause::LateAim));
+        // Snapping to each note, the moment is what fails.
+        assert_eq!(aimed_with((3, 7), &wavy, true, 0.5, 0.35), Some(Cause::LateAim));
+        // Neither a few notes, nor tapping them with one key, nor going back at each one is a stream.
+        assert_eq!(aimed_with((2, 4), &wavy, true, 1.0, 0.7), Some(Cause::LateAim));
+        assert_eq!(aimed_with((3, 7), &wavy, false, 1.0, 0.7), Some(Cause::LateAim));
+        assert_eq!(aimed_with((3, 7), &[0.0, 75.0], false, 1.0, -0.7), Some(Cause::EarlyAim));
+        assert_eq!(aimed_with((3, 7), &zigzag, true, 1.0, 0.7), Some(Cause::LateAim));
     }
 
     #[test]
