@@ -37,6 +37,10 @@ const LANDED: f64 = 120.0;
 /// The notes that a jump leads to are this close in time, and this close in circle radii.
 const GROUP: f64 = 500.0;
 const STACKED: f32 = 0.7;
+/// The cursor may already be on a wrong note this long before the one that it should be on, and a wrong
+/// note is less than `AHEAD` after it.
+const TOO_SOON: f64 = 30.0;
+const AHEAD: f64 = 700.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Cause {
@@ -52,6 +56,8 @@ pub enum Cause {
     LateAim,
     /// The cursor landed on the note, bounced out of it and came back, with the tap while it was out.
     Rebound,
+    /// The player went to a later note, tapped there and came back.
+    WrongNote,
     /// No key was pressed for the note.
     NoTap,
     EarlyTap,
@@ -65,13 +71,14 @@ pub enum Cause {
 }
 
 impl Cause {
-    pub const ALL: [Cause; 12] = [
+    pub const ALL: [Cause; 13] = [
         Cause::Overaim,
         Cause::Underaim,
         Cause::Sideways,
         Cause::EarlyAim,
         Cause::LateAim,
         Cause::Rebound,
+        Cause::WrongNote,
         Cause::NoTap,
         Cause::EarlyTap,
         Cause::LateTap,
@@ -88,6 +95,7 @@ impl Cause {
             Cause::EarlyAim => "early aim",
             Cause::LateAim => "late aim",
             Cause::Rebound => "rebound",
+            Cause::WrongNote => "wrong note",
             Cause::NoTap => "no tap",
             Cause::EarlyTap => "early tap",
             Cause::LateTap => "late tap",
@@ -100,7 +108,13 @@ impl Cause {
     pub fn is_aim(self) -> bool {
         matches!(
             self,
-            Cause::Overaim | Cause::Underaim | Cause::Sideways | Cause::EarlyAim | Cause::LateAim | Cause::Rebound
+            Cause::Overaim
+                | Cause::Underaim
+                | Cause::Sideways
+                | Cause::EarlyAim
+                | Cause::LateAim
+                | Cause::Rebound
+                | Cause::WrongNote
         )
     }
 }
@@ -140,6 +154,8 @@ pub enum Detail {
     },
     /// The press that stayed down.
     Held(usize),
+    /// The later note that was tapped first.
+    Instead(usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -148,7 +164,7 @@ pub struct Miss {
     /// When the game registered the miss.
     pub time: f64,
     pub cause: Cause,
-    /// The tap that was meant for this note, if there was one.
+    /// The tap that was meant for this note, if there was one, even if it was on another one.
     pub press: Option<usize>,
     /// Where the cursor was at the tap, or at the time of the note without one.
     pub cursor: Vec2,
@@ -197,6 +213,7 @@ impl Miss {
                 }
                 _ => format!("{} held since before", key(sim.presses[press].side)),
             },
+            (_, Detail::Instead(object)) => format!("tapped note {} instead", number(object)),
             (Cause::NoTap, Detail::Nothing) if self.aim.along.hypot(self.aim.across) <= 1.0 => {
                 "on the note, no key pressed".into()
             }
@@ -213,9 +230,13 @@ impl Miss {
             (Cause::LateTap, Detail::Time(t)) => format!("+{t:.0} ms"),
             (_, Detail::Time(t)) => format!("{t:.0} ms"),
             (_, Detail::Mistimed { by, .. }) => format!("{}{:.0} ms", if by < 0.0 { "−" } else { "+" }, by.abs()),
-            (_, Detail::Pending(object) | Detail::Untapped(object) | Detail::Started { object, .. }) => {
-                format!("note {}", map.objects[object].combo_number)
-            }
+            (
+                _,
+                Detail::Pending(object)
+                | Detail::Untapped(object)
+                | Detail::Started { object, .. }
+                | Detail::Instead(object),
+            ) => format!("note {}", map.objects[object].combo_number),
             (_, Detail::Held(press)) => key(sim.presses[press].side).into(),
             (_, Detail::Nothing) => String::new(),
         }
@@ -410,14 +431,16 @@ impl Context<'_> {
     fn explain(&self, j: &Judgement) -> Miss {
         let i = j.object;
         let note = &self.map.objects[i];
+        let instead = self.wrong_note(i);
         // A tap that caused the miss belongs to it, whatever it was meant for.
-        let press = j.press.or(self.taps[i]);
+        let press = instead.map(|(_, press)| press).or(j.press).or(self.taps[i]);
         let (time, cursor) = match press {
             Some(p) => (self.sim.presses[p].time, self.sim.presses[p].pos),
             None => (note.time, self.replay.cursor_at(note.time).unwrap_or(note.pos)),
         };
         let (mut cursor, mut aim) = (cursor, self.aim_error(i, cursor, time));
         let (cause, detail) = match press {
+            _ if let Some((other, _)) = instead => (Cause::WrongNote, Some(Detail::Instead(other))),
             Some(p) if j.press.is_some() => (self.explain_bad_hit(i, p), None),
             Some(p) => self.explain_tap(j, p),
             None if self.stuck_key(i).is_some() => (Cause::StuckKey, None),
@@ -454,7 +477,7 @@ impl Context<'_> {
                 blocker.map_or(Detail::Nothing, Detail::Pending)
             }
             Cause::StuckKey => self.stuck_key(i).map_or(Detail::Nothing, Detail::Held),
-            Cause::NoTap => Detail::Nothing,
+            Cause::NoTap | Cause::WrongNote => Detail::Nothing,
         }
     }
 
@@ -463,6 +486,72 @@ impl Context<'_> {
         let tap = self.sim.presses[press?].time;
         let steps = (AROUND_TAP * self.rules.rate).ceil() as usize;
         (0..=steps).map(|n| tap + n as f64 * step).find(|t| self.is_on(i, *t))
+    }
+
+    /// The later note that the player went to instead of this one before coming back, and the tap there.
+    fn wrong_note(&self, i: usize) -> Option<(usize, usize)> {
+        let previous = i.checked_sub(1)?;
+        let is_hit = |j: &Judgement| j.object == previous && j.outcome.is_hit() && is_note(self.map, j);
+        if !self.sim.judgements.iter().any(is_hit) {
+            return None;
+        }
+        let later = i + 1..(i + 4).min(self.map.objects.len());
+        later.filter(|q| self.is_apart(i, *q) && !self.is_flow(i, *q)).find_map(|q| Some((q, self.tap_at(i, q)?)))
+    }
+
+    /// Whether only going to the later note `q` explains being on it at the time of `i`, and not the way
+    /// to `i` or any other note.
+    fn is_apart(&self, i: usize, q: usize) -> bool {
+        let objects = &self.map.objects;
+        let (note, other, previous) = (&objects[i], &objects[q], &objects[i - 1]);
+        let near = |a: Vec2, b: Vec2, radii: f32| a.distance(b) <= self.map.radius * radii;
+        let ahead = (other.time - note.time) / self.rules.rate;
+        let (from, way) = (previous.end_pos(), note.pos - previous.end_pos());
+        let along = (other.pos - from).dot(way) / way.length_sq().max(1.0);
+        !other.is_spinner()
+            && ahead > 0.0
+            && ahead < AHEAD
+            && !near(other.pos, note.pos, 1.2)
+            && !near(other.pos, from + way * along.clamp(0.0, 1.0), 1.2)
+            && !objects[i.saturating_sub(3)..i].iter().any(|o| !o.is_spinner() && near(o.end_pos(), other.pos, 1.5))
+            && !objects[i + 1..q].iter().any(|o| !o.is_spinner() && near(o.pos, other.pos, 1.5))
+            && !(i + 1..(i + 6).min(objects.len())).any(|n| n != q && near(objects[n].pos, note.pos, 1.5))
+    }
+
+    /// Whether the later note `q` is where a stream through `i` goes on to. Being on it too soon is not
+    /// following the stream well, and not going to another note.
+    fn is_flow(&self, i: usize, q: usize) -> bool {
+        let objects = &self.map.objects;
+        let (previous, note, other) = (&objects[i - 1], &objects[i], &objects[q]);
+        let (before, after) = (note.time - previous.time, other.time - note.time);
+        let way = note.pos - previous.end_pos();
+        way.length() <= self.map.radius * 1.5
+            && (before - after).abs() <= before.max(after) * 0.1
+            && way.dot(other.pos - note.pos) > 0.0
+    }
+
+    /// The tap on the later note `q` while it was the turn of `i`, if the cursor came back from there.
+    fn tap_at(&self, i: usize, q: usize) -> Option<usize> {
+        let (previous, note, other) = (&self.map.objects[i - 1], &self.map.objects[i], &self.map.objects[q]);
+        let (presses, rate, radius) = (&self.sim.presses, self.rules.rate, self.map.radius);
+        let only_on = |on: usize, off: usize, t: f64| self.is_on(on, t) && !self.is_on(off, t);
+        // When the cursor got to one of the two notes, if it stayed there.
+        let arrival = |on: usize, off: usize, from: f64, to: f64| {
+            let mut times = each_millisecond(from, to).filter(|t| only_on(on, off, *t));
+            let first = times.next()?;
+            ((1 + times.count()) as f64 / rate >= STAY).then_some(first)
+        };
+        let from = note.time - TOO_SOON * rate;
+        let there = arrival(q, i, from, (note.time + other.time) * 0.5)?;
+        let turn = (note.time + self.map.objects[self.neighbours(i).1?].time) * 0.5;
+        let first = presses.partition_point(|p| p.time < from);
+        let on_other = |p: &Press| self.is_inside(q, p.pos) && !self.is_inside(i, p.pos);
+        let tap = first + presses[first..].iter().take_while(|p| p.time < turn).position(on_other)?;
+        // After being on the note, it is leaving it too soon.
+        let was_on = previous.end_pos().distance(note.pos) >= radius * 1.2
+            && each_millisecond(previous.time, there).any(|t| self.is_on(i, t));
+        let back = arrival(i, q, there, other.time + 150.0 * rate)?;
+        (!was_on && back <= other.time + self.rules.windows.great).then_some(tap)
     }
 
     /// A tap that reached the note, but so far from its time that it was a miss.
@@ -1125,6 +1214,59 @@ mod tests {
         // A kick slider and a curved one are left in flow.
         assert_eq!(run("L|300:100,1,100", 1310.0), [(1, Cause::Overaim)]);
         assert_eq!(run("P|250:150|300:100,1,157", 1100.0), [(1, Cause::Overaim)]);
+    }
+
+    #[test]
+    fn tapping_a_later_note_and_coming_back_is_a_wrong_note() {
+        let map = MAP.replace("300,300,1600", "300,300,1950");
+        // It goes straight to the third note, and then to `then`.
+        let run = |then: (f32, f32)| {
+            let frames = [
+                (0.0, 100.0, 100.0, false, false),
+                (1000.0, 100.0, 100.0, true, false),
+                (1050.0, 100.0, 100.0, false, false),
+                (1280.0, 300.0, 300.0, false, false),
+                (1300.0, 300.0, 300.0, false, true),
+                (1340.0, 300.0, 300.0, false, false),
+                (1400.0, then.0, then.1, false, false),
+                (1600.0, then.0, then.1, false, false),
+                (1700.0, 300.0, 300.0, false, false),
+                (1950.0, 300.0, 300.0, true, false),
+                (1990.0, 300.0, 300.0, false, false),
+                (2600.0, 300.0, 300.0, false, false),
+            ];
+            (causes_on(&map, &frames, Mods::default()), sentences(Ruleset::Lazer, &map, &frames))
+        };
+        let (found, said) = run((300.0, 100.0));
+        assert_eq!(found, [(1, Cause::WrongNote)]);
+        assert_eq!(said, [("tapped note 3 instead".into(), "note 3".into())]);
+        // Skipping the note is bad aim.
+        assert_eq!(run((300.0, 300.0)).0, [(1, Cause::Sideways)]);
+    }
+
+    #[test]
+    fn getting_ahead_of_a_stream_is_not_a_wrong_note() {
+        // The notes almost touch. The cursor goes around the second one to the third and comes back.
+        let run = |third: &str, around: (f32, f32), on: (f32, f32)| {
+            let objects = format!("250,100,1200,5,0\n300,100,1300,1,0\n{third},1,0\n");
+            let frames = [
+                (0.0, 250.0, 100.0, false, false),
+                (1200.0, 250.0, 100.0, true, false),
+                (1230.0, 250.0, 100.0, false, false),
+                (1250.0, around.0, around.1, false, false),
+                (1290.0, on.0, on.1, false, false),
+                (1300.0, on.0, on.1, false, true),
+                (1340.0, on.0, on.1, false, false),
+                (1360.0, 300.0, 100.0, false, false),
+                (1440.0, 300.0, 100.0, false, false),
+                (2400.0, 300.0, 100.0, false, false),
+            ];
+            causes_with(&objects, &frames).contains(&(1, Cause::WrongNote))
+        };
+        assert!(!run("350,100,1400", (300.0, 40.0), (350.0, 100.0)));
+        // It is one when the rhythm changes or when the third note is not further ahead.
+        assert!(run("350,100,1600", (300.0, 40.0), (350.0, 100.0)));
+        assert!(run("285,155,1400", (265.0, 125.0), (285.0, 155.0)));
     }
 
     #[test]
