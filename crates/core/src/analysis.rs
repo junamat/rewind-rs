@@ -537,7 +537,9 @@ impl Context<'_> {
             first = earlier;
         }
         let untapped = (Cause::NoTap, Some(Detail::Untapped(first)));
-        let Some(press) = self.taps[first] else { return untapped };
+        let Some(press) = self.taps[first] else {
+            return self.stuck_key(first).map_or(untapped, |held| (Cause::StuckKey, Some(Detail::Held(held))));
+        };
         let (windows, rate) = (self.rules.windows, self.rules.rate);
         let (great, by) = (windows.great / rate, self.offset(first, press));
         let usual = self.rhythm(&self.taps, first).unwrap_or(0.0);
@@ -997,6 +999,33 @@ mod tests {
             (1900.0, 300.0, 300.0, false, false),
         ];
         assert_eq!(causes(&frames), [(1, Cause::StuckKey)]);
+    }
+
+    #[test]
+    fn a_stuck_key_that_starts_a_chain_explains_the_rest() {
+        // The same stream without the tap for its sixth note, and the keys of the fifth one until 1620.
+        let run = |ruleset, held: bool| {
+            let (head, _) = MAP.split_once("100,100,1000").unwrap();
+            let mut map = head.replace("OverallDifficulty:5", "OverallDifficulty:8");
+            let mut frames = vec![(0.0, 100.0, 100.0, false, false)];
+            for n in 0..8 {
+                let (time, x) = (1000.0 + n as f64 * 100.0, 100.0 + n as f32 * 10.0);
+                map += &format!("{x},100,{time},{},0,0:0:0:0:\n", if n == 0 { 5 } else { 1 });
+                let stuck = held && (4..6).contains(&n);
+                let left = n % 2 == 0;
+                match n {
+                    5 => frames.push((time, x, 100.0, stuck, false)),
+                    6 if held => frames.extend([(time, x, 100.0, true, true), (time + 30.0, x, 100.0, false, false)]),
+                    _ => frames.extend([(time, x, 100.0, left, !left), (time + 30.0, x, 100.0, stuck, false)]),
+                }
+            }
+            frames.push((2400.0, 170.0, 100.0, false, false));
+            sentences(ruleset, &map, &frames)
+        };
+        for ruleset in [Ruleset::Lazer, Ruleset::Stable] {
+            assert_eq!(run(ruleset, false), [("note 6 was not tapped".into(), "note 6".into())]);
+            assert_eq!(run(ruleset, true), [("K1 held since note 5".into(), "K1".into())]);
+        }
     }
 
     #[test]
